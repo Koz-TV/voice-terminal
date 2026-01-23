@@ -19,12 +19,26 @@ Firmware (ESP-IDF):
 
 Server (self-host, Docker):
 - `/v1/ask`: accepts text, calls LLM, generates TTS, streams PCM chunks immediately
-- Providers: **Ollama** (default) + optional OpenAI; TTS via edge‑tts (default) or Piper
+- Providers: **Ollama** (default) + optional OpenAI; TTS via test sine wave (default) or Piper
 
 ## Quick start (Self-host server)
 1. Install Docker
 2. `cd server && docker compose up --build`
 3. Check `http://localhost:8080/health` → `{"status":"ok"}`
+
+Defaults: `OLLAMA_MODEL=ministral-3:8b`, `TTS_PROVIDER=test`.
+
+Test streaming (sine wave):
+```sh
+curl -X POST http://localhost:8080/v1/ask \
+  -H 'Content-Type: application/json' \
+  -d '{"text":"hello"}' \
+  --output out.pcm
+```
+Play on desktop:
+```sh
+ffplay -f s16le -ar 16000 -ac 1 out.pcm
+```
 
 ## Quick start (Firmware)
 See [`firmware/README.md`](firmware/README.md)
@@ -34,6 +48,10 @@ See [`firmware/README.md`](firmware/README.md)
 - [`docs/PROTOCOL.md`](docs/PROTOCOL.md)
 - [`docs/UX.md`](docs/UX.md)
 - [`docs/HARDWARE.md`](docs/HARDWARE.md)
+
+## Verification status
+- Server: verified (health, chunked stream, 502 behavior)
+- Firmware: build NOT verified (ESP-IDF not installed in runner), device tests NOT verified (hardware not present)
 
 ## License
 Suggested (adjust to your preference):

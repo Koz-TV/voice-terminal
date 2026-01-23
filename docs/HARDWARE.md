@@ -10,6 +10,10 @@ Voice Terminal is hardware-agnostic. We start with a reference target:
 - Wi‑Fi onboarding uses AP + captive portal
 - Future: microSD for Recorder/Player
 
-## TODO (for implementers)
-- Confirm Cardputer Adv I2S/I2C pin map and codec init from official M5Stack examples
-- Implement audio ring buffer + playback task to avoid underruns
+## Cardputer Adv pin map (from M5Unified/M5GFX examples)
+- I2C (internal): SDA `GPIO8`, SCL `GPIO9` (ES8311 + keyboard)
+- ES8311 I2C address: `0x18`
+- I2S: BCK `GPIO41`, WS/LRCK `GPIO43`, DOUT `GPIO42` (I2S port 1)
+- Keyboard (TCA8418): I2C `0x34`, INT `GPIO11`
+- LCD (ST7789): MOSI `GPIO35`, SCLK `GPIO36`, DC `GPIO34`, CS `GPIO37`, RST `GPIO33`, BL `GPIO38`
+- LCD panel: 135x240, offset X=52, Y=40, rotation=1 (landscape)

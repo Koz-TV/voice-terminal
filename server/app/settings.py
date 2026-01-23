@@ -4,7 +4,15 @@ import os
 class Settings(BaseModel):
     llm_provider: str = os.getenv("LLM_PROVIDER", "ollama")
     ollama_base_url: str = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434")
-    tts_provider: str = os.getenv("TTS_PROVIDER", "edge")
+    ollama_model: str = os.getenv("OLLAMA_MODEL", "ministral-3:8b")
+    tts_provider: str = os.getenv("TTS_PROVIDER", "test")
     audio_sample_rate: int = int(os.getenv("AUDIO_SAMPLE_RATE", "16000"))
+    tts_test_duration_s: float = float(os.getenv("TTS_TEST_DURATION_S", "2.5"))
+    tts_test_freq_hz: float = float(os.getenv("TTS_TEST_FREQ_HZ", "440.0"))
+    tts_test_amp: float = float(os.getenv("TTS_TEST_AMP", "0.25"))
+    tts_test_chunk_ms: int = int(os.getenv("TTS_TEST_CHUNK_MS", "50"))
+    piper_cmd: str = os.getenv("PIPER_CMD", "python3 -m piper")
+    piper_model: str = os.getenv("PIPER_MODEL", "")
+    piper_data_dir: str = os.getenv("PIPER_DATA_DIR", "")
 
 settings = Settings()

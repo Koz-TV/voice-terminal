@@ -6,7 +6,7 @@ async def llm_generate(prompt: str) -> str:
     async with httpx.AsyncClient(timeout=60) as client:
         r = await client.post(
             f"{settings.ollama_base_url}/api/generate",
-            json={"model": "llama3.1", "prompt": prompt, "stream": False},
+            json={"model": settings.ollama_model, "prompt": prompt, "stream": False},
         )
         r.raise_for_status()
         data = r.json()

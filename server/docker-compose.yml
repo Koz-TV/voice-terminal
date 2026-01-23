@@ -6,5 +6,6 @@ services:
     environment:
       - LLM_PROVIDER=ollama
       - OLLAMA_BASE_URL=http://host.docker.internal:11434
-      - TTS_PROVIDER=edge
+      - OLLAMA_MODEL=ministral-3:8b
+      - TTS_PROVIDER=test
       - AUDIO_SAMPLE_RATE=16000

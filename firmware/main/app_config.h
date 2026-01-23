@@ -1,7 +1,13 @@
 #pragma once
+#include "driver/gpio.h"
+#include "driver/i2c.h"
+#include "driver/i2s.h"
+#include "driver/spi_master.h"
 
 // Defaults; overridden by NVS after provisioning.
 #define APP_DEFAULT_BACKEND_URL "http://192.168.1.10:8080"
+#define APP_DEFAULT_AP_SSID "VoiceTerminal-Setup"
+#define APP_DEFAULT_AP_PASS ""
 
 // Talk mode audio format
 #define APP_PCM_SAMPLE_RATE 16000
@@ -10,5 +16,32 @@
 // Networking
 #define APP_NET_RX_CHUNK 2048
 
-// TODO: set actual reference target pin map for I2S/I2C + codec init.
-// Keep placeholders for now; derive from official M5Stack Cardputer Adv examples.
+// Reference target: M5Stack Cardputer Adv (ESP32-S3 + ES8311)
+// Pin map derived from M5Unified/M5GFX official examples.
+#define APP_I2C_PORT I2C_NUM_0
+#define APP_I2C_SCL GPIO_NUM_9
+#define APP_I2C_SDA GPIO_NUM_8
+#define APP_I2C_FREQ_HZ 400000
+
+#define APP_ES8311_I2C_ADDR 0x18
+
+#define APP_I2S_PORT I2S_NUM_1
+#define APP_I2S_BCK GPIO_NUM_41
+#define APP_I2S_WS GPIO_NUM_43
+#define APP_I2S_DOUT GPIO_NUM_42
+
+#define APP_KB_I2C_ADDR 0x34
+#define APP_KB_INT_PIN GPIO_NUM_11
+
+#define APP_LCD_HOST SPI3_HOST
+#define APP_LCD_MOSI GPIO_NUM_35
+#define APP_LCD_SCLK GPIO_NUM_36
+#define APP_LCD_DC GPIO_NUM_34
+#define APP_LCD_CS GPIO_NUM_37
+#define APP_LCD_RST GPIO_NUM_33
+#define APP_LCD_BL GPIO_NUM_38
+#define APP_LCD_WIDTH 135
+#define APP_LCD_HEIGHT 240
+#define APP_LCD_OFFSET_X 52
+#define APP_LCD_OFFSET_Y 40
+#define APP_LCD_ROTATION 1

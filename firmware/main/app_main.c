@@ -27,6 +27,7 @@ void app_main(void) {
     ui_set_status("CONNECTING");
     wifi_mgr_connect_blocking();
     ui_set_status("READY");
+    ui_set_subtitle("");
 
     while (1) {
         char text[512] = {0};
@@ -34,10 +35,15 @@ void app_main(void) {
             ui_set_status("THINKING");
             net_client_stream_t stream = net_client_ask_stream(text);
             if (stream.ok) {
+                char subtitle[192] = {0};
+                if (net_client_get_subtitle(&stream, subtitle, sizeof(subtitle))) {
+                    ui_set_subtitle(subtitle);
+                }
                 ui_set_status("SPEAKING");
                 audio_player_play_stream(&stream);
             }
             net_client_close(&stream);
+            ui_set_subtitle("");
             ui_set_status("READY");
         }
         vTaskDelay(pdMS_TO_TICKS(10));
