@@ -1,10 +1,10 @@
 #pragma once
 #include "driver/gpio.h"
-#include "driver/i2c.h"
+#include "driver/i2c_types.h"
 #include "driver/spi_master.h"
 
 // Defaults; overridden by NVS after provisioning.
-#define APP_DEFAULT_BACKEND_URL "http://192.168.1.10:8080"
+#define APP_DEFAULT_BACKEND_URL "http://192.168.1.18:8080"
 #define APP_DEFAULT_AP_SSID "VoiceTerminal"
 #define APP_DEFAULT_AP_PASS ""
 
@@ -14,6 +14,7 @@
 
 // Networking
 #define APP_NET_RX_CHUNK 2048
+#define APP_HTTP_TIMEOUT_MS 60000
 
 // Reference target: M5Stack Cardputer Adv (ESP32-S3 + ES8311)
 // Pin map derived from M5Unified/M5GFX official examples.

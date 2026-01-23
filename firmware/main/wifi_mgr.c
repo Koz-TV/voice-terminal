@@ -23,12 +23,13 @@ static const char* TAG = "wifi_mgr";
 static EventGroupHandle_t s_wifi_event_group;
 static esp_netif_t* s_sta_netif;
 static bool s_auto_reconnect = true;
+static bool s_manual_connect;
 
 static void wifi_event_handler(void* arg, esp_event_base_t event_base, int32_t event_id, void* event_data) {
     (void)arg;
     (void)event_data;
     if (event_base == WIFI_EVENT && event_id == WIFI_EVENT_STA_START) {
-        if (s_auto_reconnect) {
+        if (s_auto_reconnect && !s_manual_connect) {
             esp_wifi_connect();
         }
     } else if (event_base == WIFI_EVENT && event_id == WIFI_EVENT_STA_DISCONNECTED) {
@@ -154,9 +155,11 @@ bool wifi_mgr_connect_with_credentials(const char* ssid, const char* pass, int t
 
     ESP_ERROR_CHECK(esp_wifi_set_mode(target_mode));
     ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_STA, &wifi_config));
+    s_manual_connect = true;
     esp_err_t err = esp_wifi_start();
     if (err != ESP_OK) {
         ESP_LOGE(TAG, "esp_wifi_start failed: %s", esp_err_to_name(err));
+        s_manual_connect = false;
         return false;
     }
 
@@ -168,6 +171,7 @@ bool wifi_mgr_connect_with_credentials(const char* ssid, const char* pass, int t
         pdFALSE,
         pdTRUE,
         pdMS_TO_TICKS(timeout_ms));
+    s_manual_connect = false;
     if (!(bits & WIFI_CONNECTED_BIT)) {
         ESP_LOGW(TAG, "Wi-Fi connect timeout");
         return false;

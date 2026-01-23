@@ -19,14 +19,21 @@ Firmware (ESP-IDF):
 
 Server (self-host, Docker):
 - `/v1/ask`: accepts text, calls LLM, generates TTS, streams PCM chunks immediately
-- Providers: **Ollama** (default) + optional OpenAI; TTS via test sine wave (default) or Piper
+- Providers: **Ollama** (default) + optional OpenAI; TTS via Piper (default) or test sine wave
+- Real speech supported via Piper (self-host)
 
 ## Quick start (Self-host server)
 1. Install Docker
 2. `cd server && docker compose up --build`
 3. Check `http://localhost:8080/health` → `{"status":"ok"}`
 
-Defaults: `OLLAMA_MODEL=ministral-3:8b`, `TTS_PROVIDER=test`.
+Defaults: `OLLAMA_MODEL=ministral-3:8b`, `TTS_PROVIDER=piper`.
+
+Example env:
+```sh
+TTS_PROVIDER=piper
+PIPER_VOICE=en_US-lessac-medium
+```
 
 Test streaming (sine wave):
 ```sh

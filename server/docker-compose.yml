@@ -7,5 +7,10 @@ services:
       - LLM_PROVIDER=ollama
       - OLLAMA_BASE_URL=http://host.docker.internal:11434
       - OLLAMA_MODEL=ministral-3:8b
-      - TTS_PROVIDER=test
+      - TTS_PROVIDER=piper
       - AUDIO_SAMPLE_RATE=16000
+      - TTS_CHUNK_MS=50
+      - PIPER_VOICE=en_US-lessac-medium
+      - PIPER_DATA_DIR=/voices
+    volumes:
+      - ./voices:/voices

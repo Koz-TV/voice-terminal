@@ -71,7 +71,7 @@ net_client_stream_t net_client_ask_stream(const char* text) {
 
     esp_http_client_config_t cfg = {
         .url = url,
-        .timeout_ms = 15000,
+        .timeout_ms = APP_HTTP_TIMEOUT_MS,
         .buffer_size = APP_NET_RX_CHUNK,
         .buffer_size_tx = 1024,
         .transport_type = HTTP_TRANSPORT_OVER_TCP,

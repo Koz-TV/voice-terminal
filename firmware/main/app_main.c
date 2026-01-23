@@ -178,7 +178,13 @@ void app_main(void) {
                         }
                         ui_set_status("THINKING");
                         net_client_stream_t stream = net_client_ask_stream(prompt);
-                        if (stream.ok) {
+                        if (!stream.ok) {
+                            ui_set_status("SERVER ERR");
+                            ui_set_subtitle("Check backend / Wi-Fi");
+                            ui_set_input("");
+                            ui_flush();
+                            vTaskDelay(pdMS_TO_TICKS(1200));
+                        } else {
                             char subtitle[192] = {0};
                             if (net_client_get_subtitle(&stream, subtitle, sizeof(subtitle))) {
                                 ui_set_subtitle(subtitle);

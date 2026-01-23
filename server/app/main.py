@@ -5,7 +5,7 @@ from pydantic import BaseModel
 from .settings import settings
 from .providers.llm_ollama import llm_generate
 from .providers.tts_edge import tts_to_pcm_stream
-from .providers.tts_piper import tts_piper_pcm_stream
+from .providers.tts_piper import prepare_piper_config, tts_piper_pcm_stream
 from .providers.tts_test import tts_test_pcm_stream
 
 app = FastAPI()
@@ -38,12 +38,17 @@ async def ask(req: AskReq):
             chunk_ms=settings.tts_test_chunk_ms,
         )
     elif settings.tts_provider == "piper":
-        pcm_iter = tts_piper_pcm_stream(
-            text=answer,
-            cmd=settings.piper_cmd,
-            model=settings.piper_model,
-            data_dir=settings.piper_data_dir,
-        )
+        try:
+            piper_cfg = prepare_piper_config(
+                cmd=settings.piper_cmd,
+                voice=settings.piper_voice,
+                data_dir=settings.piper_data_dir,
+                sample_rate=settings.audio_sample_rate,
+                chunk_ms=settings.tts_chunk_ms,
+            )
+        except Exception as exc:
+            raise HTTPException(status_code=500, detail=str(exc)) from exc
+        pcm_iter = tts_piper_pcm_stream(text=answer, config=piper_cfg)
     elif settings.tts_provider == "edge":
         pcm_iter = tts_to_pcm_stream(
             text=answer,
