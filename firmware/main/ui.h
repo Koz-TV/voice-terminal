@@ -1,6 +1,7 @@
 #pragma once
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdint.h>
 
 typedef enum {
     UI_EVENT_NONE = 0,
@@ -19,11 +20,21 @@ typedef struct {
     char ch;
 } ui_event_t;
 
+typedef enum {
+    UI_STATE_READY = 0,
+    UI_STATE_LISTENING,
+    UI_STATE_THINKING,
+    UI_STATE_SPEAKING,
+} ui_state_t;
+
 void ui_init(void);
 void ui_set_status(const char* status);
+void ui_set_state(ui_state_t state);
 void ui_set_subtitle(const char* subtitle);
+void ui_append_subtitle(const char* text);
 
 void ui_set_input(const char* input);
+void ui_set_audio_level(uint8_t level);
 void ui_flush(void);
 void ui_set_test_pattern(bool enable);
 void ui_set_nav_enabled(bool enabled);

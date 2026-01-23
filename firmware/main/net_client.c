@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 
 static const char* TAG = "net_client";
 
@@ -13,6 +14,22 @@ typedef struct {
     esp_http_client_handle_t client;
     char subtitle[192];
 } net_client_impl_t;
+
+static esp_err_t net_client_event_handler(esp_http_client_event_t* evt) {
+    if (!evt) {
+        return ESP_OK;
+    }
+    if (evt->event_id == HTTP_EVENT_ON_HEADER && evt->header_key && evt->header_value) {
+        if (strcasecmp(evt->header_key, "X-Text") == 0) {
+            net_client_impl_t* impl = (net_client_impl_t*)evt->user_data;
+            if (impl) {
+                strncpy(impl->subtitle, evt->header_value, sizeof(impl->subtitle) - 1);
+                impl->subtitle[sizeof(impl->subtitle) - 1] = '\0';
+            }
+        }
+    }
+    return ESP_OK;
+}
 
 static void build_url(const char* base, char* out, size_t out_len) {
     size_t base_len = strlen(base);
@@ -75,6 +92,8 @@ net_client_stream_t net_client_ask_stream(const char* text) {
         .buffer_size = APP_NET_RX_CHUNK,
         .buffer_size_tx = 1024,
         .transport_type = HTTP_TRANSPORT_OVER_TCP,
+        .event_handler = net_client_event_handler,
+        .user_data = impl,
     };
     impl->client = esp_http_client_init(&cfg);
     if (!impl->client) {
@@ -116,10 +135,10 @@ net_client_stream_t net_client_ask_stream(const char* text) {
         return s;
     }
 
-    char* header = NULL;
-    if (esp_http_client_get_header(impl->client, "X-Text", &header) == ESP_OK && header) {
-        strncpy(impl->subtitle, header, sizeof(impl->subtitle) - 1);
-        impl->subtitle[sizeof(impl->subtitle) - 1] = '\0';
+    if (impl->subtitle[0]) {
+        ESP_LOGI(TAG, "X-Text: %.96s", impl->subtitle);
+    } else {
+        ESP_LOGW(TAG, "X-Text header missing");
     }
     s.ok = true;
     s.impl = impl;

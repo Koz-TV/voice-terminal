@@ -8,6 +8,10 @@
 #include "esp_heap_caps.h"
 #include "esp_lcd_panel_vendor.h"
 #include "esp_log.h"
+#include "esp_timer.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/semphr.h"
+#include "freertos/task.h"
 #include <string.h>
 
 #define UI_WIDTH APP_LCD_VIEW_WIDTH
@@ -16,6 +20,11 @@
 #define UI_MARGIN 6
 #define UI_STATUS_BAR_HEIGHT 20
 #define UI_FOOTER_HEIGHT 14
+#define UI_INDICATOR_W 36
+#define UI_INDICATOR_H 14
+#define UI_FRAME_PERIOD_MS 50
+#define UI_SUBTITLE_MAX_LINES 32
+#define UI_SUBTITLE_LINE_MAX 40
 
 #define COLOR_BG 0x0000
 #define COLOR_TEXT 0xFFFF
@@ -110,12 +119,21 @@ static const uint8_t font5x7[96][5] = {
 static esp_lcd_panel_handle_t s_panel;
 static uint16_t* s_fb;
 static char g_status[24] = "BOOT";
-static char g_subtitle[192] = "";
+static char g_subtitle[512] = "";
 static char g_input[128] = "";
 static bool g_dirty = true;
 static bool g_shift = false;
 static bool g_test_pattern = false;
 static bool g_nav_enabled = true;
+static ui_state_t g_state = UI_STATE_READY;
+static uint8_t g_audio_level = 0;
+static uint8_t g_last_audio_level = 0;
+static bool g_audio_dirty = false;
+static uint32_t g_last_anim_ms = 0;
+static uint8_t g_anim_frame = 0;
+static SemaphoreHandle_t s_ui_mutex;
+static TaskHandle_t s_ui_task;
+static bool s_ui_ready;
 
 static bool map_nav_key(uint8_t row, uint8_t col, ui_event_t* ev) {
     if (!ev) return false;
@@ -231,6 +249,168 @@ static void draw_text(int x, int y, const char* text, uint16_t color, int scale,
     }
 }
 
+static uint32_t ui_now_ms(void) {
+    return (uint32_t)(esp_timer_get_time() / 1000);
+}
+
+static uint32_t ui_anim_interval_ms(ui_state_t state) {
+    switch (state) {
+        case UI_STATE_THINKING:
+            return 120;
+        case UI_STATE_SPEAKING:
+            return 50;
+        case UI_STATE_LISTENING:
+            return 180;
+        case UI_STATE_READY:
+        default:
+            return 300;
+    }
+}
+
+static uint8_t ui_anim_frame_count(ui_state_t state) {
+    switch (state) {
+        case UI_STATE_THINKING:
+            return 8;
+        case UI_STATE_SPEAKING:
+            return 6;
+        case UI_STATE_LISTENING:
+            return 4;
+        case UI_STATE_READY:
+        default:
+            return 4;
+    }
+}
+
+static void wrap_text_lines(const char* text,
+                            char* lines,
+                            size_t max_lines,
+                            size_t line_len,
+                            size_t* out_line_count) {
+    size_t line_count = 0;
+    size_t cur_len = 0;
+    char* line = lines;
+
+    if (!text || !lines || max_lines == 0 || line_len == 0) {
+        if (out_line_count) {
+            *out_line_count = 0;
+        }
+        return;
+    }
+
+    for (size_t i = 0; text[i] != '\0' && line_count < max_lines;) {
+        char c = text[i];
+        if (c == '\n') {
+            line[cur_len] = '\0';
+            line_count++;
+            line = lines + (line_count * (line_len + 1));
+            cur_len = 0;
+            i++;
+            continue;
+        }
+
+        while (text[i] == ' ') {
+            i++;
+        }
+        if (text[i] == '\0') {
+            break;
+        }
+
+        char word[64];
+        size_t wlen = 0;
+        while (text[i] != '\0' && text[i] != ' ' && text[i] != '\n') {
+            if (wlen + 1 < sizeof(word)) {
+                word[wlen++] = text[i];
+            }
+            i++;
+        }
+        word[wlen] = '\0';
+        if (wlen == 0) {
+            continue;
+        }
+
+        size_t remaining = wlen;
+        size_t wpos = 0;
+        while (remaining > 0 && line_count < max_lines) {
+            size_t chunk = remaining;
+            if (chunk > line_len) {
+                chunk = line_len;
+            }
+            if (cur_len == 0 && chunk < remaining && chunk < line_len) {
+                chunk = line_len;
+            }
+            if (cur_len == 0 && chunk <= line_len) {
+                memcpy(line, word + wpos, chunk);
+                cur_len = chunk;
+                wpos += chunk;
+                remaining -= chunk;
+            } else if (cur_len + 1 + chunk <= line_len) {
+                line[cur_len++] = ' ';
+                memcpy(line + cur_len, word + wpos, chunk);
+                cur_len += chunk;
+                wpos += chunk;
+                remaining -= chunk;
+            } else {
+                line[cur_len] = '\0';
+                line_count++;
+                line = lines + (line_count * (line_len + 1));
+                cur_len = 0;
+            }
+        }
+    }
+
+    if (cur_len > 0 && line_count < max_lines) {
+        line[cur_len] = '\0';
+        line_count++;
+    }
+    if (out_line_count) {
+        *out_line_count = line_count;
+    }
+}
+
+static void draw_indicator_area(ui_state_t state, uint8_t frame, uint8_t level) {
+    int x = UI_WIDTH - UI_INDICATOR_W - UI_MARGIN;
+    int y = (UI_STATUS_BAR_HEIGHT - UI_INDICATOR_H) / 2;
+    if (y < 0) {
+        y = 0;
+    }
+    fb_fill_rect(x, y, UI_INDICATOR_W, UI_INDICATOR_H, COLOR_STATUS_BG);
+
+    int cx = x + UI_INDICATOR_W / 2;
+    int cy = y + UI_INDICATOR_H / 2;
+
+    if (state == UI_STATE_THINKING) {
+        static const int8_t offsets[8][2] = {
+            {0, -5}, {4, -4}, {6, 0}, {4, 4},
+            {0, 5}, {-4, 4}, {-6, 0}, {-4, -4},
+        };
+        uint8_t idx = frame % 8;
+        int dx = offsets[idx][0];
+        int dy = offsets[idx][1];
+        fb_fill_rect(cx + dx - 1, cy + dy - 1, 3, 3, COLOR_STATUS_TEXT);
+    } else if (state == UI_STATE_SPEAKING) {
+        int bars = 4;
+        int bar_w = (UI_INDICATOR_W - 6) / bars;
+        int max_h = UI_INDICATOR_H - 4;
+        int base = (level * max_h) / 255;
+        for (int i = 0; i < bars; ++i) {
+            int wobble = ((frame + i) % 2) ? 2 : 0;
+            int h = base - (i * 2) + wobble;
+            if (h < 1) h = 1;
+            if (h > max_h) h = max_h;
+            int bx = x + 2 + i * bar_w;
+            int by = y + UI_INDICATOR_H - 2 - h;
+            fb_fill_rect(bx, by, bar_w - 2, h, COLOR_STATUS_TEXT);
+        }
+    } else if (state == UI_STATE_LISTENING) {
+        int size = 3 + (frame % 3);
+        fb_fill_rect(cx - size, cy - size, size * 2, size * 2, COLOR_CYAN);
+        fb_fill_rect(cx - (size - 2), cy - (size - 2), (size - 2) * 2, (size - 2) * 2, COLOR_STATUS_BG);
+    } else {
+        int size = 2 + (frame % 3);
+        fb_fill_rect(cx - size, cy - size, size * 2, size * 2, COLOR_STATUS_TEXT);
+    }
+}
+
 static void ui_draw_test_pattern(void) {
     fb_clear(COLOR_BG);
 
@@ -265,6 +445,17 @@ static void ui_draw_test_pattern(void) {
     draw_text(UI_WIDTH - 20, UI_HEIGHT - 22, "BR", COLOR_TEXT, 1, 24, 12);
 }
 
+static void ui_task(void* arg) {
+    (void)arg;
+    ESP_LOGI("ui", "ui_task loop start");
+    while (1) {
+        if (s_ui_ready) {
+            ui_flush();
+        }
+        vTaskDelay(pdMS_TO_TICKS(UI_FRAME_PERIOD_MS));
+    }
+}
+
 static void ui_render(void) {
     if (!s_panel || !s_fb) return;
     if (g_test_pattern) {
@@ -278,14 +469,42 @@ static void ui_render(void) {
 
     fb_fill_rect(0, 0, UI_WIDTH, UI_STATUS_BAR_HEIGHT, COLOR_STATUS_BG);
     int status_w = text_width(g_status, 2);
-    int status_x = (UI_WIDTH - status_w) / 2;
+    int status_area_w = UI_WIDTH - (2 * UI_MARGIN) - UI_INDICATOR_W - UI_MARGIN;
+    if (status_area_w < 40) {
+        status_area_w = UI_WIDTH - (2 * UI_MARGIN);
+    }
+    int status_x = UI_MARGIN + (status_area_w - status_w) / 2;
     if (status_x < UI_MARGIN) status_x = UI_MARGIN;
-    draw_text(status_x, 2, g_status, COLOR_STATUS_TEXT, 2, UI_WIDTH - (2 * UI_MARGIN), UI_STATUS_BAR_HEIGHT);
+    draw_text(status_x, 2, g_status, COLOR_STATUS_TEXT, 2, status_area_w, UI_STATUS_BAR_HEIGHT);
+    draw_indicator_area(g_state, g_anim_frame, g_audio_level);
 
     int body_y = UI_STATUS_BAR_HEIGHT + UI_MARGIN;
     int body_h = UI_HEIGHT - UI_STATUS_BAR_HEIGHT - UI_FOOTER_HEIGHT - (2 * UI_MARGIN);
     if (body_h > 0 && g_subtitle[0]) {
-        draw_text(UI_MARGIN, body_y, g_subtitle, COLOR_TEXT, 1, UI_WIDTH - (2 * UI_MARGIN), body_h);
+        int line_h = 8;
+        int max_chars = (UI_WIDTH - (2 * UI_MARGIN)) / 6;
+        if (max_chars > UI_SUBTITLE_LINE_MAX) {
+            max_chars = UI_SUBTITLE_LINE_MAX;
+        }
+        if (max_chars < 8) {
+            max_chars = 8;
+        }
+        size_t max_lines = body_h / line_h;
+        if (max_lines > UI_SUBTITLE_MAX_LINES) {
+            max_lines = UI_SUBTITLE_MAX_LINES;
+        }
+        char lines[UI_SUBTITLE_MAX_LINES * (UI_SUBTITLE_LINE_MAX + 1)] = {0};
+        size_t line_count = 0;
+        wrap_text_lines(g_subtitle, lines, UI_SUBTITLE_MAX_LINES, (size_t)max_chars, &line_count);
+        size_t start = 0;
+        if (line_count > max_lines) {
+            start = line_count - max_lines;
+        }
+        for (size_t i = 0; i + start < line_count && i < max_lines; ++i) {
+            char* line = lines + ((start + i) * (max_chars + 1));
+            draw_text(UI_MARGIN, body_y + (int)i * line_h, line, COLOR_TEXT, 1,
+                      UI_WIDTH - (2 * UI_MARGIN), line_h);
+        }
     }
 
     int footer_y = UI_HEIGHT - UI_FOOTER_HEIGHT;
@@ -366,6 +585,7 @@ static char key_to_char(uint8_t row, uint8_t col, bool shift) {
 }
 
 static void display_init(void) {
+    ESP_LOGI("ui", "display init start");
     gpio_set_direction(APP_LCD_BL, GPIO_MODE_OUTPUT);
     gpio_set_level(APP_LCD_BL, 1);
 
@@ -417,19 +637,46 @@ static void display_init(void) {
         fb_clear(COLOR_BG);
         esp_lcd_panel_draw_bitmap(s_panel, 0, 0, UI_WIDTH, UI_HEIGHT, s_fb);
     }
+    ESP_LOGI("ui", "display init done");
 }
 
 void ui_init(void) {
     ESP_ERROR_CHECK(i2c_bus_init());
     tca8418_init();
+    ESP_LOGI("ui", "keyboard init done");
     display_init();
+    g_state = UI_STATE_READY;
+    if (!s_ui_mutex) {
+        s_ui_mutex = xSemaphoreCreateMutex();
+    }
+    ESP_LOGI("ui", "first render start");
     ui_render();
+    s_ui_ready = true;
+    ESP_LOGI("ui", "first render done");
+    if (!s_ui_task) {
+        if (xTaskCreate(ui_task, "ui_task", 4096, NULL, 4, &s_ui_task) != pdPASS) {
+            ESP_LOGW("ui", "ui_task create failed");
+        } else {
+            ESP_LOGI("ui", "ui_task started");
+        }
+    }
 }
 
 void ui_set_status(const char* status) {
     if (!status) return;
     strncpy(g_status, status, sizeof(g_status) - 1);
     g_status[sizeof(g_status) - 1] = 0;
+    g_dirty = true;
+}
+
+void ui_set_state(ui_state_t state) {
+    g_state = state;
+    g_anim_frame = 0;
+    g_last_anim_ms = 0;
+    if (state != UI_STATE_SPEAKING) {
+        g_audio_level = 0;
+        g_audio_dirty = false;
+    }
     g_dirty = true;
 }
 
@@ -443,6 +690,22 @@ void ui_set_subtitle(const char* subtitle) {
     g_dirty = true;
 }
 
+void ui_append_subtitle(const char* text) {
+    if (!text || text[0] == '\0') {
+        return;
+    }
+    size_t len = strlen(g_subtitle);
+    if (len + 1 >= sizeof(g_subtitle)) {
+        return;
+    }
+    if (len > 0 && g_subtitle[len - 1] != ' ' && g_subtitle[len - 1] != '\n') {
+        g_subtitle[len++] = ' ';
+        g_subtitle[len] = '\0';
+    }
+    strlcat(g_subtitle, text, sizeof(g_subtitle));
+    g_dirty = true;
+}
+
 void ui_set_input(const char* input) {
     if (!input) {
         g_input[0] = '\0';
@@ -451,6 +714,11 @@ void ui_set_input(const char* input) {
         g_input[sizeof(g_input) - 1] = '\0';
     }
     g_dirty = true;
+}
+
+void ui_set_audio_level(uint8_t level) {
+    g_audio_level = level;
+    g_audio_dirty = true;
 }
 
 void ui_set_test_pattern(bool enable) {
@@ -463,8 +731,37 @@ void ui_set_nav_enabled(bool enabled) {
 }
 
 void ui_flush(void) {
-    if (g_dirty) {
+    if (s_ui_mutex) {
+        if (xSemaphoreTake(s_ui_mutex, pdMS_TO_TICKS(5)) != pdTRUE) {
+            return;
+        }
+    }
+    uint32_t now_ms = ui_now_ms();
+    bool anim_tick = false;
+    uint32_t interval = ui_anim_interval_ms(g_state);
+    if (interval > 0) {
+        if (g_last_anim_ms == 0 || (now_ms - g_last_anim_ms) >= interval) {
+            g_last_anim_ms = now_ms;
+            g_anim_frame = (uint8_t)((g_anim_frame + 1) % ui_anim_frame_count(g_state));
+            anim_tick = true;
+        }
+    }
+    if (g_audio_dirty && g_state == UI_STATE_SPEAKING) {
+        if (g_last_anim_ms == 0 || (now_ms - g_last_anim_ms) >= interval) {
+            g_last_anim_ms = now_ms;
+            g_audio_dirty = false;
+            anim_tick = true;
+        }
+    }
+    if (g_state == UI_STATE_SPEAKING && g_audio_level != g_last_audio_level) {
+        g_last_audio_level = g_audio_level;
+        anim_tick = true;
+    }
+    if (g_dirty || anim_tick) {
         ui_render();
+    }
+    if (s_ui_mutex) {
+        xSemaphoreGive(s_ui_mutex);
     }
 }
 
@@ -518,8 +815,6 @@ bool ui_poll_event(ui_event_t* ev) {
     }
 
     tca8418_write(0x02, 0x03);
-    if (g_dirty) {
-        ui_render();
-    }
+    ui_flush();
     return ev->type != UI_EVENT_NONE;
 }

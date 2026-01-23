@@ -1,6 +1,7 @@
 #include "audio_player.h"
 #include "app_config.h"
 #include "i2c_bus.h"
+#include "ui.h"
 
 #include "driver/i2s_std.h"
 #include "esp_log.h"
@@ -81,9 +82,17 @@ static void audio_beep_test(void) {
             buf[i * 2 + 1] = sample;
         }
         size_t written = 0;
-        i2s_channel_write(s_i2s_tx, buf, count * 2 * sizeof(int16_t), &written, UINT32_MAX);
+        if (i2s_channel_write(s_i2s_tx, buf, count * 2 * sizeof(int16_t), &written, 20) != ESP_OK) {
+            break;
+        }
         produced += count;
     }
+}
+
+static void audio_beep_task(void* arg) {
+    (void)arg;
+    audio_beep_test();
+    vTaskDelete(NULL);
 }
 
 static void audio_net_task(void* arg) {
@@ -123,11 +132,18 @@ static void audio_play_task(void* arg) {
             size_t samples = item_size / 2;
             if (samples * 2 <= ctx->stereo_len) {
                 const uint8_t* in = data;
+                int32_t peak = 0;
                 for (size_t i = 0; i < samples; ++i) {
                     int16_t sample = (int16_t)(in[i * 2] | (in[i * 2 + 1] << 8));
                     ctx->stereo_buf[i * 2] = sample;
                     ctx->stereo_buf[i * 2 + 1] = sample;
+                    int32_t abs_sample = sample < 0 ? -sample : sample;
+                    if (abs_sample > peak) {
+                        peak = abs_sample;
+                    }
                 }
+                uint8_t level = (uint8_t)((peak * 255) / 32767);
+                ui_set_audio_level(level);
             }
             size_t written = 0;
             i2s_channel_write(s_i2s_tx, ctx->stereo_buf, samples * 2 * sizeof(int16_t), &written, UINT32_MAX);
@@ -173,7 +189,7 @@ void audio_player_init(void) {
     }
 
     es8311_apply_sequence();
-    audio_beep_test();
+    xTaskCreate(audio_beep_task, "audio_beep", 2048, NULL, 3, NULL);
 }
 
 void audio_player_play_stream(net_client_stream_t* stream) {
@@ -212,6 +228,7 @@ void audio_player_play_stream(net_client_stream_t* stream) {
 
     i2s_channel_disable(s_i2s_tx);
     i2s_channel_enable(s_i2s_tx);
+    ui_set_audio_level(0);
     xTaskCreate(audio_net_task, "audio_net", 6144, &ctx, 5, NULL);
     xTaskCreate(audio_play_task, "audio_play", 6144, &ctx, 5, NULL);
 
