@@ -1,12 +1,11 @@
 #pragma once
 #include "driver/gpio.h"
 #include "driver/i2c.h"
-#include "driver/i2s.h"
 #include "driver/spi_master.h"
 
 // Defaults; overridden by NVS after provisioning.
 #define APP_DEFAULT_BACKEND_URL "http://192.168.1.10:8080"
-#define APP_DEFAULT_AP_SSID "VoiceTerminal-Setup"
+#define APP_DEFAULT_AP_SSID "VoiceTerminal"
 #define APP_DEFAULT_AP_PASS ""
 
 // Talk mode audio format
@@ -40,8 +39,13 @@
 #define APP_LCD_CS GPIO_NUM_37
 #define APP_LCD_RST GPIO_NUM_33
 #define APP_LCD_BL GPIO_NUM_38
-#define APP_LCD_WIDTH 135
-#define APP_LCD_HEIGHT 240
+#define APP_LCD_PANEL_WIDTH 135
+#define APP_LCD_PANEL_HEIGHT 240
 #define APP_LCD_OFFSET_X 52
 #define APP_LCD_OFFSET_Y 40
 #define APP_LCD_ROTATION 1
+#define APP_LCD_SWAP_XY 1
+#define APP_LCD_MIRROR_X 1
+#define APP_LCD_MIRROR_Y 0
+#define APP_LCD_VIEW_WIDTH (APP_LCD_SWAP_XY ? APP_LCD_PANEL_HEIGHT : APP_LCD_PANEL_WIDTH)
+#define APP_LCD_VIEW_HEIGHT (APP_LCD_SWAP_XY ? APP_LCD_PANEL_WIDTH : APP_LCD_PANEL_HEIGHT)

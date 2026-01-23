@@ -116,7 +116,11 @@ net_client_stream_t net_client_ask_stream(const char* text) {
         return s;
     }
 
-    esp_http_client_get_header(impl->client, "X-Text", impl->subtitle, sizeof(impl->subtitle));
+    char* header = NULL;
+    if (esp_http_client_get_header(impl->client, "X-Text", &header) == ESP_OK && header) {
+        strncpy(impl->subtitle, header, sizeof(impl->subtitle) - 1);
+        impl->subtitle[sizeof(impl->subtitle) - 1] = '\0';
+    }
     s.ok = true;
     s.impl = impl;
     return s;

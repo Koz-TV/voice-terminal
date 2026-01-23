@@ -10,12 +10,24 @@
 #include "esp_log.h"
 #include <string.h>
 
-#define UI_WIDTH 240
-#define UI_HEIGHT 135
+#define UI_WIDTH APP_LCD_VIEW_WIDTH
+#define UI_HEIGHT APP_LCD_VIEW_HEIGHT
+
+#define UI_MARGIN 6
+#define UI_STATUS_BAR_HEIGHT 20
+#define UI_FOOTER_HEIGHT 14
 
 #define COLOR_BG 0x0000
 #define COLOR_TEXT 0xFFFF
-#define COLOR_STATUS 0x07E0
+#define COLOR_STATUS_BG 0x07E0
+#define COLOR_STATUS_TEXT 0x0000
+#define COLOR_RED 0xF800
+#define COLOR_GREEN 0x07E0
+#define COLOR_BLUE 0x001F
+#define COLOR_YELLOW 0xFFE0
+#define COLOR_CYAN 0x07FF
+#define COLOR_MAGENTA 0xF81F
+#define COLOR_GRAY 0x8410
 
 #define KEY_BACKSPACE 0x2a
 #define KEY_TAB 0x2b
@@ -23,8 +35,8 @@
 #define KEY_LEFT_CTRL 0x80
 #define KEY_LEFT_SHIFT 0x81
 #define KEY_LEFT_ALT 0x82
-#define KEY_FN 0xff
-#define KEY_OPT 0x00
+#define KEY_LEFT_META 0x83
+#define KEY_CAPSLOCK 0x84
 
 typedef struct {
     const char value_first;
@@ -36,15 +48,15 @@ static const key_value_t key_value_map[4][14] = {
      {'7', '&'}, {'8', '*'}, {'9', '('}, {'0', ')'}, {'-', '_'}, {'=', '+'}, {KEY_BACKSPACE, KEY_BACKSPACE}},
     {{KEY_TAB, KEY_TAB}, {'q', 'Q'}, {'w', 'W'}, {'e', 'E'}, {'r', 'R'}, {'t', 'T'}, {'y', 'Y'},
      {'u', 'U'}, {'i', 'I'}, {'o', 'O'}, {'p', 'P'}, {'[', '{'}, {']', '}'}, {'\\', '|'}},
-    {{KEY_FN, KEY_FN}, {KEY_LEFT_SHIFT, KEY_LEFT_SHIFT}, {'a', 'A'}, {'s', 'S'}, {'d', 'D'},
+    {{KEY_LEFT_SHIFT, KEY_LEFT_SHIFT}, {KEY_CAPSLOCK, KEY_CAPSLOCK}, {'a', 'A'}, {'s', 'S'}, {'d', 'D'},
      {'f', 'F'}, {'g', 'G'}, {'h', 'H'}, {'j', 'J'}, {'k', 'K'}, {'l', 'L'}, {';', ':'},
      {'\'', '\"'}, {KEY_ENTER, KEY_ENTER}},
-    {{KEY_LEFT_CTRL, KEY_LEFT_CTRL}, {KEY_OPT, KEY_OPT}, {KEY_LEFT_ALT, KEY_LEFT_ALT}, {'z', 'Z'},
+    {{KEY_LEFT_CTRL, KEY_LEFT_CTRL}, {KEY_LEFT_META, KEY_LEFT_META}, {KEY_LEFT_ALT, KEY_LEFT_ALT}, {'z', 'Z'},
      {'x', 'X'}, {'c', 'C'}, {'v', 'V'}, {'b', 'B'}, {'n', 'N'}, {'m', 'M'}, {',', '<'},
      {'.', '>'}, {'/', '?'}, {' ', ' '}},
 };
 
-static const uint8_t font5x7[95][5] = {
+static const uint8_t font5x7[96][5] = {
     {0x00, 0x00, 0x00, 0x00, 0x00}, {0x00, 0x00, 0x5F, 0x00, 0x00}, {0x00, 0x07, 0x00, 0x07, 0x00},
     {0x14, 0x7F, 0x14, 0x7F, 0x14}, {0x24, 0x2A, 0x7F, 0x2A, 0x12},
     {0x23, 0x13, 0x08, 0x64, 0x62}, {0x36, 0x49, 0x55, 0x22, 0x50},
@@ -102,6 +114,29 @@ static char g_subtitle[192] = "";
 static char g_input[128] = "";
 static bool g_dirty = true;
 static bool g_shift = false;
+static bool g_test_pattern = false;
+static bool g_nav_enabled = true;
+
+static bool map_nav_key(uint8_t row, uint8_t col, ui_event_t* ev) {
+    if (!ev) return false;
+    if (row == 2 && col == 11) {
+        ev->type = UI_EVENT_UP;
+        return true;
+    }
+    if (row == 3 && col == 11) {
+        ev->type = UI_EVENT_DOWN;
+        return true;
+    }
+    if (row == 3 && col == 10) {
+        ev->type = UI_EVENT_LEFT;
+        return true;
+    }
+    if (row == 3 && col == 12) {
+        ev->type = UI_EVENT_RIGHT;
+        return true;
+    }
+    return false;
+}
 
 static void fb_clear(uint16_t color) {
     if (!s_fb) return;
@@ -115,6 +150,29 @@ static void fb_set_pixel(int x, int y, uint16_t color) {
         return;
     }
     s_fb[y * UI_WIDTH + x] = color;
+}
+
+static void fb_fill_rect(int x, int y, int w, int h, uint16_t color) {
+    if (!s_fb) return;
+    if (x < 0) { w += x; x = 0; }
+    if (y < 0) { h += y; y = 0; }
+    if (x + w > UI_WIDTH) { w = UI_WIDTH - x; }
+    if (y + h > UI_HEIGHT) { h = UI_HEIGHT - y; }
+    if (w <= 0 || h <= 0) return;
+    for (int yy = y; yy < y + h; ++yy) {
+        uint16_t* row = &s_fb[yy * UI_WIDTH + x];
+        for (int xx = 0; xx < w; ++xx) {
+            row[xx] = color;
+        }
+    }
+}
+
+static void fb_draw_rect(int x, int y, int w, int h, uint16_t color) {
+    if (w <= 0 || h <= 0) return;
+    fb_fill_rect(x, y, w, 1, color);
+    fb_fill_rect(x, y + h - 1, w, 1, color);
+    fb_fill_rect(x, y, 1, h, color);
+    fb_fill_rect(x + w - 1, y, 1, h, color);
 }
 
 static void draw_char(int x, int y, char c, uint16_t color, int scale) {
@@ -136,22 +194,106 @@ static void draw_char(int x, int y, char c, uint16_t color, int scale) {
     }
 }
 
-static void draw_text(int x, int y, const char* text, uint16_t color, int scale) {
-    int cursor = x;
+static int text_width(const char* text, int scale) {
+    int width = 0;
     for (size_t i = 0; text[i]; ++i) {
-        draw_char(cursor, y, text[i], color, scale);
-        cursor += (6 * scale);
+        if (text[i] == '\n') {
+            break;
+        }
+        width += 6 * scale;
     }
+    return width;
+}
+
+static void draw_text(int x, int y, const char* text, uint16_t color, int scale, int max_w, int max_h) {
+    int cursor_x = x;
+    int cursor_y = y;
+    int line_h = 8 * scale;
+    for (size_t i = 0; text[i]; ++i) {
+        char c = text[i];
+        if (c == '\n') {
+            cursor_y += line_h;
+            cursor_x = x;
+            if (cursor_y + line_h > y + max_h) {
+                return;
+            }
+            continue;
+        }
+        if (cursor_x + (6 * scale) > x + max_w) {
+            cursor_y += line_h;
+            cursor_x = x;
+            if (cursor_y + line_h > y + max_h) {
+                return;
+            }
+        }
+        draw_char(cursor_x, cursor_y, c, color, scale);
+        cursor_x += (6 * scale);
+    }
+}
+
+static void ui_draw_test_pattern(void) {
+    fb_clear(COLOR_BG);
+
+    uint16_t bars[] = {COLOR_RED, COLOR_GREEN, COLOR_BLUE, COLOR_YELLOW, COLOR_CYAN, COLOR_MAGENTA, COLOR_TEXT};
+    int bar_count = (int)(sizeof(bars) / sizeof(bars[0]));
+    int bar_w = UI_WIDTH / bar_count;
+    int bar_h = UI_HEIGHT / 2;
+    for (int i = 0; i < bar_count; ++i) {
+        int x = i * bar_w;
+        int w = (i == bar_count - 1) ? (UI_WIDTH - x) : bar_w;
+        fb_fill_rect(x, 0, w, bar_h, bars[i]);
+    }
+
+    uint16_t grays[] = {COLOR_BG, 0x4208, COLOR_GRAY, 0xC618, COLOR_TEXT};
+    int gray_count = (int)(sizeof(grays) / sizeof(grays[0]));
+    int gray_w = UI_WIDTH / gray_count;
+    for (int i = 0; i < gray_count; ++i) {
+        int x = i * gray_w;
+        int w = (i == gray_count - 1) ? (UI_WIDTH - x) : gray_w;
+        fb_fill_rect(x, bar_h, w, UI_HEIGHT - bar_h, grays[i]);
+    }
+
+    fb_draw_rect(0, 0, UI_WIDTH, UI_HEIGHT, COLOR_TEXT);
+    fb_fill_rect(UI_WIDTH / 2, 0, 1, UI_HEIGHT, COLOR_TEXT);
+    fb_fill_rect(0, UI_HEIGHT / 2, UI_WIDTH, 1, COLOR_TEXT);
+
+    draw_text(UI_MARGIN, 2, "LCD TEST", COLOR_TEXT, 1, UI_WIDTH - (2 * UI_MARGIN), 12);
+    draw_text(UI_MARGIN, UI_HEIGHT - 10, "BACKSPACE to exit", COLOR_TEXT, 1, UI_WIDTH - (2 * UI_MARGIN), 12);
+    draw_text(2, 2 + 12, "TL", COLOR_TEXT, 1, 24, 12);
+    draw_text(UI_WIDTH - 20, 2 + 12, "TR", COLOR_TEXT, 1, 24, 12);
+    draw_text(2, UI_HEIGHT - 22, "BL", COLOR_TEXT, 1, 24, 12);
+    draw_text(UI_WIDTH - 20, UI_HEIGHT - 22, "BR", COLOR_TEXT, 1, 24, 12);
 }
 
 static void ui_render(void) {
     if (!s_panel || !s_fb) return;
-    fb_clear(COLOR_BG);
-    draw_text(6, 6, g_status, COLOR_STATUS, 2);
-    if (g_subtitle[0]) {
-        draw_text(6, 40, g_subtitle, COLOR_TEXT, 1);
+    if (g_test_pattern) {
+        ui_draw_test_pattern();
+        esp_lcd_panel_draw_bitmap(s_panel, 0, 0, UI_WIDTH, UI_HEIGHT, s_fb);
+        g_dirty = false;
+        return;
     }
-    draw_text(6, UI_HEIGHT - 16, g_input, COLOR_TEXT, 1);
+
+    fb_clear(COLOR_BG);
+
+    fb_fill_rect(0, 0, UI_WIDTH, UI_STATUS_BAR_HEIGHT, COLOR_STATUS_BG);
+    int status_w = text_width(g_status, 2);
+    int status_x = (UI_WIDTH - status_w) / 2;
+    if (status_x < UI_MARGIN) status_x = UI_MARGIN;
+    draw_text(status_x, 2, g_status, COLOR_STATUS_TEXT, 2, UI_WIDTH - (2 * UI_MARGIN), UI_STATUS_BAR_HEIGHT);
+
+    int body_y = UI_STATUS_BAR_HEIGHT + UI_MARGIN;
+    int body_h = UI_HEIGHT - UI_STATUS_BAR_HEIGHT - UI_FOOTER_HEIGHT - (2 * UI_MARGIN);
+    if (body_h > 0 && g_subtitle[0]) {
+        draw_text(UI_MARGIN, body_y, g_subtitle, COLOR_TEXT, 1, UI_WIDTH - (2 * UI_MARGIN), body_h);
+    }
+
+    int footer_y = UI_HEIGHT - UI_FOOTER_HEIGHT;
+    fb_fill_rect(0, footer_y - 2, UI_WIDTH, UI_FOOTER_HEIGHT + 2, COLOR_BG);
+    if (g_input[0]) {
+        draw_text(UI_MARGIN, footer_y, g_input, COLOR_TEXT, 1, UI_WIDTH - (2 * UI_MARGIN), UI_FOOTER_HEIGHT);
+    }
+
     esp_lcd_panel_draw_bitmap(s_panel, 0, 0, UI_WIDTH, UI_HEIGHT, s_fb);
     g_dirty = false;
 }
@@ -258,9 +400,16 @@ static void display_init(void) {
     ESP_ERROR_CHECK(esp_lcd_panel_reset(s_panel));
     ESP_ERROR_CHECK(esp_lcd_panel_init(s_panel));
     esp_lcd_panel_invert_color(s_panel, true);
-    esp_lcd_panel_set_gap(s_panel, APP_LCD_OFFSET_X, APP_LCD_OFFSET_Y);
-    esp_lcd_panel_swap_xy(s_panel, true);
-    esp_lcd_panel_mirror(s_panel, true, false);
+    int gap_x = APP_LCD_OFFSET_X;
+    int gap_y = APP_LCD_OFFSET_Y;
+#if APP_LCD_SWAP_XY
+    int tmp = gap_x;
+    gap_x = gap_y;
+    gap_y = tmp;
+#endif
+    esp_lcd_panel_set_gap(s_panel, gap_x, gap_y);
+    esp_lcd_panel_swap_xy(s_panel, APP_LCD_SWAP_XY);
+    esp_lcd_panel_mirror(s_panel, APP_LCD_MIRROR_X, APP_LCD_MIRROR_Y);
     esp_lcd_panel_disp_on_off(s_panel, true);
 
     s_fb = heap_caps_malloc(UI_WIDTH * UI_HEIGHT * sizeof(uint16_t), MALLOC_CAP_DMA);
@@ -294,8 +443,36 @@ void ui_set_subtitle(const char* subtitle) {
     g_dirty = true;
 }
 
-bool ui_poll_text_submit(char* out, size_t out_len) {
-    bool submitted = false;
+void ui_set_input(const char* input) {
+    if (!input) {
+        g_input[0] = '\0';
+    } else {
+        strncpy(g_input, input, sizeof(g_input) - 1);
+        g_input[sizeof(g_input) - 1] = '\0';
+    }
+    g_dirty = true;
+}
+
+void ui_set_test_pattern(bool enable) {
+    g_test_pattern = enable;
+    g_dirty = true;
+}
+
+void ui_set_nav_enabled(bool enabled) {
+    g_nav_enabled = enabled;
+}
+
+void ui_flush(void) {
+    if (g_dirty) {
+        ui_render();
+    }
+}
+
+bool ui_poll_event(ui_event_t* ev) {
+    if (!ev) return false;
+    ev->type = UI_EVENT_NONE;
+    ev->ch = 0;
+
     while (tca8418_available()) {
         uint8_t event = tca8418_get_event();
         uint8_t row = 0;
@@ -314,33 +491,35 @@ bool ui_poll_text_submit(char* out, size_t out_len) {
         if (!pressed) {
             continue;
         }
-        if (key == KEY_BACKSPACE) {
-            size_t len = strlen(g_input);
-            if (len > 0) {
-                g_input[len - 1] = '\0';
-                g_dirty = true;
-            }
-        } else if (key == KEY_ENTER) {
-            if (out && out_len > 0) {
-                strncpy(out, g_input, out_len - 1);
-                out[out_len - 1] = 0;
-            }
-            g_input[0] = '\0';
-            submitted = true;
-            g_dirty = true;
-        } else if (key >= 32 && key < 127) {
-            size_t len = strlen(g_input);
-            if (len + 1 < sizeof(g_input)) {
-                g_input[len] = key;
-                g_input[len + 1] = '\0';
-                g_dirty = true;
+
+        if (g_nav_enabled) {
+            if (map_nav_key(row, col, ev)) {
+                break;
             }
         }
-    }
-    tca8418_write(0x02, 0x03);
 
+        if (key == KEY_ENTER) {
+            ev->type = UI_EVENT_ENTER;
+            break;
+        }
+        if (key == KEY_BACKSPACE) {
+            ev->type = UI_EVENT_BACKSPACE;
+            break;
+        }
+        if (key == KEY_TAB) {
+            ev->type = UI_EVENT_TAB;
+            break;
+        }
+        if (key >= 32 && key < 127) {
+            ev->type = UI_EVENT_CHAR;
+            ev->ch = key;
+            break;
+        }
+    }
+
+    tca8418_write(0x02, 0x03);
     if (g_dirty) {
         ui_render();
     }
-    return submitted;
+    return ev->type != UI_EVENT_NONE;
 }

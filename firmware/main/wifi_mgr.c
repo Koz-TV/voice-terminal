@@ -6,6 +6,7 @@
 #include "esp_log.h"
 #include "esp_netif.h"
 #include "esp_wifi.h"
+#include "esp_mac.h"
 #include "freertos/FreeRTOS.h"
 #include "freertos/event_groups.h"
 #include "nvs.h"
@@ -21,15 +22,20 @@
 static const char* TAG = "wifi_mgr";
 static EventGroupHandle_t s_wifi_event_group;
 static esp_netif_t* s_sta_netif;
+static bool s_auto_reconnect = true;
 
 static void wifi_event_handler(void* arg, esp_event_base_t event_base, int32_t event_id, void* event_data) {
     (void)arg;
     (void)event_data;
     if (event_base == WIFI_EVENT && event_id == WIFI_EVENT_STA_START) {
-        esp_wifi_connect();
+        if (s_auto_reconnect) {
+            esp_wifi_connect();
+        }
     } else if (event_base == WIFI_EVENT && event_id == WIFI_EVENT_STA_DISCONNECTED) {
         xEventGroupClearBits(s_wifi_event_group, WIFI_CONNECTED_BIT);
-        esp_wifi_connect();
+        if (s_auto_reconnect) {
+            esp_wifi_connect();
+        }
     } else if (event_base == IP_EVENT && event_id == IP_EVENT_STA_GOT_IP) {
         xEventGroupSetBits(s_wifi_event_group, WIFI_CONNECTED_BIT);
     }
@@ -111,23 +117,48 @@ bool wifi_mgr_save_credentials(const char* ssid, const char* pass) {
     return err == ESP_OK;
 }
 
-void wifi_mgr_connect_blocking(void) {
+void wifi_mgr_set_auto_reconnect(bool enable) {
+    s_auto_reconnect = enable;
+}
+
+bool wifi_mgr_connect_blocking(void) {
     char ssid[33] = {0};
     char pass[65] = {0};
     if (!wifi_mgr_load_credentials(ssid, sizeof(ssid), pass, sizeof(pass))) {
         ESP_LOGW(TAG, "No Wi-Fi credentials stored");
-        return;
+        return false;
     }
+    return wifi_mgr_connect_with_credentials(ssid, pass, 30000);
+}
+
+bool wifi_mgr_connect_with_credentials(const char* ssid, const char* pass, int timeout_ms) {
+    if (!ssid || ssid[0] == '\0') {
+        return false;
+    }
+    wifi_mode_t mode = WIFI_MODE_NULL;
+    esp_err_t mode_err = esp_wifi_get_mode(&mode);
+    if (mode_err != ESP_OK) {
+        ESP_LOGW(TAG, "esp_wifi_get_mode failed: %s", esp_err_to_name(mode_err));
+        mode = WIFI_MODE_STA;
+    }
+    wifi_mode_t target_mode = (mode == WIFI_MODE_AP || mode == WIFI_MODE_APSTA) ? WIFI_MODE_APSTA : WIFI_MODE_STA;
+
     wifi_config_t wifi_config = {0};
     strncpy((char*)wifi_config.sta.ssid, ssid, sizeof(wifi_config.sta.ssid) - 1);
-    strncpy((char*)wifi_config.sta.password, pass, sizeof(wifi_config.sta.password) - 1);
-    wifi_config.sta.threshold.authmode = pass[0] ? WIFI_AUTH_WPA2_PSK : WIFI_AUTH_OPEN;
+    if (pass) {
+        strncpy((char*)wifi_config.sta.password, pass, sizeof(wifi_config.sta.password) - 1);
+    }
+    wifi_config.sta.threshold.authmode = (pass && pass[0]) ? WIFI_AUTH_WPA2_PSK : WIFI_AUTH_OPEN;
     wifi_config.sta.pmf_cfg.capable = true;
     wifi_config.sta.pmf_cfg.required = false;
 
-    ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_STA));
+    ESP_ERROR_CHECK(esp_wifi_set_mode(target_mode));
     ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_STA, &wifi_config));
-    ESP_ERROR_CHECK(esp_wifi_start());
+    esp_err_t err = esp_wifi_start();
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "esp_wifi_start failed: %s", esp_err_to_name(err));
+        return false;
+    }
 
     xEventGroupClearBits(s_wifi_event_group, WIFI_CONNECTED_BIT);
     ESP_ERROR_CHECK(esp_wifi_connect());
@@ -136,8 +167,59 @@ void wifi_mgr_connect_blocking(void) {
         WIFI_CONNECTED_BIT,
         pdFALSE,
         pdTRUE,
-        pdMS_TO_TICKS(30000));
+        pdMS_TO_TICKS(timeout_ms));
     if (!(bits & WIFI_CONNECTED_BIT)) {
         ESP_LOGW(TAG, "Wi-Fi connect timeout");
+        return false;
     }
+    return true;
+}
+
+int wifi_mgr_scan(wifi_ap_record_t* out, size_t max) {
+    if (!out || max == 0) {
+        return -1;
+    }
+    wifi_mode_t mode = WIFI_MODE_NULL;
+    esp_err_t mode_err = esp_wifi_get_mode(&mode);
+    if (mode_err != ESP_OK) {
+        ESP_LOGW(TAG, "esp_wifi_get_mode failed: %s", esp_err_to_name(mode_err));
+        mode = WIFI_MODE_STA;
+    }
+    wifi_mode_t target_mode = (mode == WIFI_MODE_AP || mode == WIFI_MODE_APSTA) ? WIFI_MODE_APSTA : WIFI_MODE_STA;
+
+    wifi_scan_config_t scan_cfg = {
+        .ssid = NULL,
+        .bssid = NULL,
+        .channel = 0,
+        .show_hidden = true,
+    };
+    if (mode != target_mode) {
+        ESP_ERROR_CHECK(esp_wifi_set_mode(target_mode));
+    }
+    esp_err_t err = esp_wifi_start();
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "esp_wifi_start failed: %s", esp_err_to_name(err));
+        return -1;
+    }
+    err = esp_wifi_scan_start(&scan_cfg, true);
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG, "scan start failed: %s", esp_err_to_name(err));
+        return -1;
+    }
+    uint16_t ap_count = 0;
+    ESP_ERROR_CHECK(esp_wifi_scan_get_ap_num(&ap_count));
+    if (ap_count > max) {
+        ap_count = max;
+    }
+    ESP_ERROR_CHECK(esp_wifi_scan_get_ap_records(&ap_count, out));
+    return (int)ap_count;
+}
+
+void wifi_mgr_make_ap_ssid(char* out, size_t out_len) {
+    if (!out || out_len == 0) {
+        return;
+    }
+    uint8_t mac[6] = {0};
+    esp_read_mac(mac, ESP_MAC_WIFI_SOFTAP);
+    snprintf(out, out_len, "%s-%02X%02X", APP_DEFAULT_AP_SSID, mac[4], mac[5]);
 }
