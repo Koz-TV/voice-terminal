@@ -20,3 +20,4 @@ __pycache__/
 
 # Local TTS assets
 server/voices/
+logs/

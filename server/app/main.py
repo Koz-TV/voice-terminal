@@ -25,7 +25,7 @@ class AskReq(BaseModel):
 
 def _sanitize_subtitle(text: str) -> str:
     """Sanitize subtitle for LCD display with UTF-8 support"""
-    return sanitize_for_lcd(text, max_length=480, transliterate=False)
+    return sanitize_for_lcd(text, max_length=2000, transliterate=False)
 
 def _select_voice_for_language(lang: str) -> tuple[str, str]:
     """
@@ -48,6 +48,10 @@ def _select_voice_for_language(lang: str) -> tuple[str, str]:
     return "", settings.tts_provider
 
 def _tts_stream(answer: str, subtitle: str, detected_language: str = "en") -> StreamingResponse:
+    """
+    Generate TTS audio stream with subtitle prefix in body.
+    Format: [4 bytes text length][UTF-8 text][PCM audio stream...]
+    """
     voice, provider = _select_voice_for_language(detected_language)
     
     if settings.tts_provider == "test":
@@ -79,15 +83,21 @@ def _tts_stream(answer: str, subtitle: str, detected_language: str = "en") -> St
     else:
         raise RuntimeError(f"Unknown TTS_PROVIDER: {settings.tts_provider}")
 
-    # Sanitize and encode subtitle for HTTP header (UTF-8 via URL encoding)
+    # Sanitize subtitle and prepare as binary prefix
     safe_subtitle = _sanitize_subtitle(subtitle)
-    # URL-encode UTF-8 bytes for transmission in HTTP header
-    encoded_subtitle = urllib.parse.quote(safe_subtitle.encode('utf-8'))
+    subtitle_bytes = safe_subtitle.encode('utf-8')
+    subtitle_len = len(subtitle_bytes)
+    
+    # Prefix: 4-byte length (little-endian) + UTF-8 text
+    prefix = subtitle_len.to_bytes(4, 'little') + subtitle_bytes
+    
+    def stream_with_subtitle():
+        yield prefix
+        yield from pcm_iter
     
     return StreamingResponse(
-        pcm_iter,
+        stream_with_subtitle(),
         media_type="application/octet-stream",
-        headers={"X-Text": encoded_subtitle},
     )
 
 @app.get("/health")
@@ -155,5 +165,5 @@ async def ask_audio(request: Request):
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"Ollama unavailable: {exc}") from exc
 
-    subtitle = f"YOU: {text}\n{answer}"
+    subtitle = f"YOU: {text}\nAnswer: {answer}"
     return _tts_stream(answer, subtitle, detected_lang)

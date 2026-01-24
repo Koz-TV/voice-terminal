@@ -12,46 +12,12 @@ static const char* TAG = "net_client";
 
 typedef struct {
     esp_http_client_handle_t client;
-    char subtitle[512];
+    char subtitle[2048];     // UTF-8 subtitle from body prefix
+    bool subtitle_read;      // Flag: already extracted subtitle from stream
 } net_client_impl_t;
 
-// URL decode helper (for X-Text header with Cyrillic)
-static char hex_to_char(char c) {
-    if (c >= '0' && c <= '9') return c - '0';
-    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
-    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
-    return 0;
-}
-
-static void url_decode(const char* src, char* dest, size_t dest_len) {
-    size_t di = 0;
-    for (size_t si = 0; src[si] && di < dest_len - 1; ++si) {
-        if (src[si] == '%' && src[si+1] && src[si+2]) {
-            // Decode %XX
-            dest[di++] = (hex_to_char(src[si+1]) << 4) | hex_to_char(src[si+2]);
-            si += 2;
-        } else if (src[si] == '+') {
-            dest[di++] = ' ';
-        } else {
-            dest[di++] = src[si];
-        }
-    }
-    dest[di] = '\0';
-}
-
 static esp_err_t net_client_event_handler(esp_http_client_event_t* evt) {
-    if (!evt) {
-        return ESP_OK;
-    }
-    if (evt->event_id == HTTP_EVENT_ON_HEADER && evt->header_key && evt->header_value) {
-        if (strcasecmp(evt->header_key, "X-Text") == 0) {
-            net_client_impl_t* impl = (net_client_impl_t*)evt->user_data;
-            if (impl) {
-                // URL decode the header value (supports Cyrillic)
-                url_decode(evt->header_value, impl->subtitle, sizeof(impl->subtitle));
-            }
-        }
-    }
+    // Subtitle now in body, not header
     return ESP_OK;
 }
 
@@ -166,11 +132,44 @@ net_client_stream_t net_client_ask_stream(const char* text) {
         return s;
     }
 
-    if (impl->subtitle[0]) {
-        ESP_LOGI(TAG, "X-Text: %.96s", impl->subtitle);
-    } else {
-        ESP_LOGW(TAG, "X-Text header missing");
+    // Read subtitle prefix from body immediately
+    uint32_t text_len = 0;
+    int r = esp_http_client_read(impl->client, (char*)&text_len, 4);
+    if (r != 4) {
+        ESP_LOGE(TAG, "Failed to read subtitle length");
+        esp_http_client_close(impl->client);
+        esp_http_client_cleanup(impl->client);
+        free(impl);
+        return s;
     }
+
+    if (text_len > 0 && text_len < sizeof(impl->subtitle)) {
+        r = esp_http_client_read(impl->client, impl->subtitle, text_len);
+        if (r != (int)text_len) {
+            ESP_LOGE(TAG, "Failed to read subtitle text");
+            esp_http_client_close(impl->client);
+            esp_http_client_cleanup(impl->client);
+            free(impl);
+            return s;
+        }
+        impl->subtitle[text_len] = '\0';
+        ESP_LOGI(TAG, "Subtitle (%d bytes): %s", (int)strlen(impl->subtitle), impl->subtitle);
+    } else if (text_len >= sizeof(impl->subtitle)) {
+        ESP_LOGW(TAG, "Subtitle too long (%lu bytes), truncating", text_len);
+        r = esp_http_client_read(impl->client, impl->subtitle, sizeof(impl->subtitle) - 1);
+        impl->subtitle[sizeof(impl->subtitle) - 1] = '\0';
+        uint32_t remaining = text_len - r;
+        char discard[128];
+        while (remaining > 0) {
+            int to_read = remaining > sizeof(discard) ? sizeof(discard) : remaining;
+            int discarded = esp_http_client_read(impl->client, discard, to_read);
+            if (discarded <= 0) break;
+            remaining -= discarded;
+        }
+    }
+    impl->subtitle_read = true;
+
+    ESP_LOGI(TAG, "/v1/ask stream ready");
     s.ok = true;
     s.impl = impl;
     return s;
@@ -254,11 +253,44 @@ net_client_stream_t net_client_ask_audio_stream(const uint8_t* audio, size_t aud
         return s;
     }
 
-    if (impl->subtitle[0]) {
-        ESP_LOGI(TAG, "X-Text: %.96s", impl->subtitle);
-    } else {
-        ESP_LOGW(TAG, "X-Text header missing");
+    // Read subtitle prefix from body immediately
+    uint32_t text_len = 0;
+    int r = esp_http_client_read(impl->client, (char*)&text_len, 4);
+    if (r != 4) {
+        ESP_LOGE(TAG, "Failed to read subtitle length");
+        esp_http_client_close(impl->client);
+        esp_http_client_cleanup(impl->client);
+        free(impl);
+        return s;
     }
+
+    if (text_len > 0 && text_len < sizeof(impl->subtitle)) {
+        r = esp_http_client_read(impl->client, impl->subtitle, text_len);
+        if (r != (int)text_len) {
+            ESP_LOGE(TAG, "Failed to read subtitle text");
+            esp_http_client_close(impl->client);
+            esp_http_client_cleanup(impl->client);
+            free(impl);
+            return s;
+        }
+        impl->subtitle[text_len] = '\0';
+        ESP_LOGI(TAG, "Subtitle (%d bytes): %s", (int)strlen(impl->subtitle), impl->subtitle);
+    } else if (text_len >= sizeof(impl->subtitle)) {
+        ESP_LOGW(TAG, "Subtitle too long (%lu bytes), truncating", text_len);
+        r = esp_http_client_read(impl->client, impl->subtitle, sizeof(impl->subtitle) - 1);
+        impl->subtitle[sizeof(impl->subtitle) - 1] = '\0';
+        uint32_t remaining = text_len - r;
+        char discard[128];
+        while (remaining > 0) {
+            int to_read = remaining > sizeof(discard) ? sizeof(discard) : remaining;
+            int discarded = esp_http_client_read(impl->client, discard, to_read);
+            if (discarded <= 0) break;
+            remaining -= discarded;
+        }
+    }
+    impl->subtitle_read = true;
+
+    ESP_LOGI(TAG, "/v1/ask_audio stream ready");
     s.ok = true;
     s.impl = impl;
     return s;
@@ -269,6 +301,8 @@ int net_client_read(net_client_stream_t* s, unsigned char* buf, size_t buf_len) 
         return -1;
     }
     net_client_impl_t* impl = (net_client_impl_t*)s->impl;
+
+    // Read PCM audio data (subtitle already extracted during stream setup)
     int r = esp_http_client_read(impl->client, (char*)buf, buf_len);
     return r;
 }

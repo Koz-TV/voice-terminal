@@ -509,7 +509,7 @@ void app_main(void) {
                         ui_flush();
                         vTaskDelay(pdMS_TO_TICKS(1200));
                     } else {
-                        char subtitle[512] = {0};
+                        char subtitle[2048] = {0};
                         if (net_client_get_subtitle(&stream, subtitle, sizeof(subtitle))) {
                             chat_append_from_subtitle(subtitle);
                             ui_set_subtitle(s_chat_history);
@@ -611,7 +611,7 @@ void app_main(void) {
                             ui_flush();
                             vTaskDelay(pdMS_TO_TICKS(1200));
                         } else {
-                            char subtitle[512] = {0};
+                            char subtitle[2048] = {0};
                             if (net_client_get_subtitle(&stream, subtitle, sizeof(subtitle))) {
                                 chat_append_line("BOT: ", subtitle);
                                 ui_set_subtitle(s_chat_history);
