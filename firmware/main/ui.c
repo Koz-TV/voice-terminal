@@ -194,6 +194,89 @@ static const uint8_t font5x7_cyrillic[66][5] = {
     {0x6C, 0x10, 0x7C, 0x10, 0x6C}, // [65] ё (0xB8)
 };
 
+// Emoji font 5x7 - common emojis (UTF-8 multi-byte)
+static const uint8_t font5x7_emoji[][5] = {
+    {0x1E, 0x21, 0x25, 0x21, 0x1E}, // 😊 U+1F60A (0xF0 0x9F 0x98 0x8A)
+    {0x2E, 0x11, 0x15, 0x11, 0x2E}, // 😢 U+1F622 (0xF0 0x9F 0x98 0xA2)
+    {0x08, 0x1C, 0x3F, 0x1C, 0x08}, // 👍 U+1F44D (0xF0 0x9F 0x91 0x8D)
+    {0x06, 0x0F, 0x1E, 0x0F, 0x06}, // ❤ U+2764 (0xE2 0x9D 0xA4)
+    {0x08, 0x10, 0x08, 0x04, 0x02}, // ✓ U+2713 (0xE2 0x9C 0x93)
+    {0x11, 0x0A, 0x04, 0x0A, 0x11}, // ✗ U+2717 (0xE2 0x9C 0x97)
+};
+
+// UTF-8 decoder: decode next character from string
+// Returns: unicode codepoint, advances pointer
+static uint32_t utf8_decode(const char** str) {
+    const uint8_t* s = (const uint8_t*)*str;
+    uint32_t codepoint = 0;
+    
+    if (!s || !*s) return 0;
+    
+    if ((s[0] & 0x80) == 0) {
+        // 1-byte (ASCII): 0xxxxxxx
+        codepoint = s[0];
+        *str += 1;
+    }
+    else if ((s[0] & 0xE0) == 0xC0) {
+        // 2-byte: 110xxxxx 10xxxxxx
+        if (s[1]) {
+            codepoint = ((s[0] & 0x1F) << 6) | (s[1] & 0x3F);
+            *str += 2;
+        }
+    }
+    else if ((s[0] & 0xF0) == 0xE0) {
+        // 3-byte: 1110xxxx 10xxxxxx 10xxxxxx
+        if (s[1] && s[2]) {
+            codepoint = ((s[0] & 0x0F) << 12) | ((s[1] & 0x3F) << 6) | (s[2] & 0x3F);
+            *str += 3;
+        }
+    }
+    else if ((s[0] & 0xF8) == 0xF0) {
+        // 4-byte: 11110xxx 10xxxxxx 10xxxxxx 10xxxxxx
+        if (s[1] && s[2] && s[3]) {
+            codepoint = ((s[0] & 0x07) << 18) | ((s[1] & 0x3F) << 12) | 
+                        ((s[2] & 0x3F) << 6) | (s[3] & 0x3F);
+            *str += 4;
+        }
+    }
+    else {
+        // Invalid UTF-8, skip byte
+        *str += 1;
+    }
+    
+    return codepoint;
+}
+
+// Map unicode codepoint to font glyph
+static const uint8_t* get_glyph_for_codepoint(uint32_t codepoint) {
+    // ASCII (U+0020 - U+007E)
+    if (codepoint >= 0x20 && codepoint <= 0x7E) {
+        return font5x7[codepoint - 0x20];
+    }
+    
+    // Cyrillic (U+0400 - U+04FF)
+    if (codepoint == 0x0401) return font5x7_cyrillic[64];  // Ё
+    if (codepoint == 0x0451) return font5x7_cyrillic[65];  // ё
+    if (codepoint >= 0x0410 && codepoint <= 0x042F) {
+        return font5x7_cyrillic[codepoint - 0x0410];  // А-Я
+    }
+    if (codepoint >= 0x0430 && codepoint <= 0x044F) {
+        return font5x7_cyrillic[32 + (codepoint - 0x0430)];  // а-я
+    }
+    
+    // Emoji
+    switch (codepoint) {
+        case 0x1F60A: return font5x7_emoji[0];  // 😊
+        case 0x1F622: return font5x7_emoji[1];  // 😢
+        case 0x1F44D: return font5x7_emoji[2];  // 👍
+        case 0x2764:  return font5x7_emoji[3];  // ❤
+        case 0x2713:  return font5x7_emoji[4];  // ✓
+        case 0x2717:  return font5x7_emoji[5];  // ✗
+    }
+    
+    return NULL;  // Unknown character
+}
+
 static esp_lcd_panel_handle_t s_panel;
 static uint16_t* s_fb;
 static char g_status[24] = "BOOT";
@@ -274,32 +357,14 @@ static void fb_draw_rect(int x, int y, int w, int h, uint16_t color) {
     fb_fill_rect(x + w - 1, y, 1, h, color);
 }
 
-static void draw_char(int x, int y, char c, uint16_t color, int scale) {
-    const uint8_t* glyph = NULL;
-    
-    // Support ASCII printable characters (0x20-0x7E)
-    if (c >= 32 && c <= 126) {
-        glyph = font5x7[c - 32];
-    }
-    // Cyrillic support (Windows-1251 encoding)
-    // Ё = 0xA8 (168), ё = 0xB8 (184)
-    else if ((uint8_t)c == 0xA8) {
-        glyph = font5x7_cyrillic[64];  // Ё
-    }
-    else if ((uint8_t)c == 0xB8) {
-        glyph = font5x7_cyrillic[65];  // ё
-    }
-    // А-Я: 0xC0-0xDF (192-223)
-    else if ((uint8_t)c >= 0xC0 && (uint8_t)c <= 0xDF) {
-        glyph = font5x7_cyrillic[(uint8_t)c - 0xC0];
-    }
-    // а-я: 0xE0-0xFF (224-255)
-    else if ((uint8_t)c >= 0xE0) {
-        glyph = font5x7_cyrillic[32 + ((uint8_t)c - 0xE0)];
-    }
+// Draw single UTF-8 character
+// Returns: width in pixels consumed
+static int draw_char_utf8(int x, int y, const char** str, uint16_t color, int scale) {
+    uint32_t codepoint = utf8_decode(str);
+    const uint8_t* glyph = get_glyph_for_codepoint(codepoint);
     
     if (!glyph) {
-        return; // Unknown character
+        return 0;  // Unknown character
     }
     
     // Draw the glyph
@@ -315,16 +380,34 @@ static void draw_char(int x, int y, char c, uint16_t color, int scale) {
             }
         }
     }
+    
+    return (5 + 1) * scale;  // 5 pixels + 1 space
+}
+
+// Legacy function - kept for compatibility, uses UTF-8 internally
+static void draw_char(int x, int y, char c, uint16_t color, int scale) {
+    // Create temporary string for single char
+    char str[2] = {c, '\0'};
+    const char* p = str;
+    draw_char_utf8(x, y, &p, color, scale);
 }
 
 static int text_width(const char* text, int scale) {
     int width = 0;
-    for (size_t i = 0; text[i]; ++i) {
-        if (text[i] == '\n') {
+    const char* p = text;
+    
+    while (*p) {
+        if (*p == '\n') {
             break;
         }
+        // Decode UTF-8 character
+        const char* start = p;
+        utf8_decode(&p);
+        
+        // Each character is 6 pixels wide (5 + 1 space)
         width += 6 * scale;
     }
+    
     return width;
 }
 
@@ -332,25 +415,31 @@ static void draw_text(int x, int y, const char* text, uint16_t color, int scale,
     int cursor_x = x;
     int cursor_y = y;
     int line_h = 8 * scale;
-    for (size_t i = 0; text[i]; ++i) {
-        char c = text[i];
-        if (c == '\n') {
+    const char* p = text;
+    
+    while (*p) {
+        if (*p == '\n') {
             cursor_y += line_h;
             cursor_x = x;
             if (cursor_y + line_h > y + max_h) {
                 return;
             }
+            p++;
             continue;
         }
-        if (cursor_x + (6 * scale) > x + max_w) {
+        
+        int char_w = 6 * scale;
+        if (cursor_x + char_w > x + max_w) {
             cursor_y += line_h;
             cursor_x = x;
             if (cursor_y + line_h > y + max_h) {
                 return;
             }
         }
-        draw_char(cursor_x, cursor_y, c, color, scale);
-        cursor_x += (6 * scale);
+        
+        // Draw UTF-8 character
+        draw_char_utf8(cursor_x, cursor_y, &p, color, scale);
+        cursor_x += char_w;
     }
 }
 

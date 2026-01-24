@@ -54,15 +54,15 @@ def transliterate_cyrillic(text: str) -> str:
 
 def sanitize_for_lcd(text: str, max_length: int = 480, transliterate: bool = False) -> str:
     """
-    Sanitize text for LCD display.
+    Sanitize text for LCD display with UTF-8 support.
     
     Args:
-        text: Input text (may contain Cyrillic)
+        text: Input text (UTF-8)
         max_length: Maximum length in characters
-        transliterate: If True, convert Cyrillic to Latin (deprecated)
+        transliterate: If True, convert Cyrillic to Latin (legacy mode)
     
     Returns:
-        String with byte values (latin-1) ready for transmission
+        UTF-8 text ready for LCD display
     """
     # Truncate
     text = text[:max_length]
@@ -74,12 +74,19 @@ def sanitize_for_lcd(text: str, max_length: int = 480, transliterate: bool = Fal
         text = ''.join(ch if 32 <= ord(ch) < 127 else ' ' for ch in text)
         return text
     
-    # Convert to Windows-1251 bytes for Cyrillic support
-    try:
-        # Encode to Windows-1251, replacing unsupported chars
-        encoded = text.encode('windows-1251', errors='replace')
-        # Return as latin-1 string (each byte becomes a char 0-255)
-        return encoded.decode('latin-1')
-    except Exception as e:
-        # Fallback to ASCII-only if something goes wrong
-        return ''.join(ch if 32 <= ord(ch) < 127 else ' ' for ch in text)
+    # Keep UTF-8 as-is, just filter out control characters
+    # Allow: printable ASCII, Cyrillic, common symbols, emoji
+    result = []
+    for ch in text:
+        code = ord(ch)
+        # ASCII printable
+        if 32 <= code <= 126:
+            result.append(ch)
+        # Extended Unicode (Cyrillic, emoji, etc.)
+        elif code >= 0x400:
+            result.append(ch)
+        # Replace control chars with space
+        else:
+            result.append(' ')
+    
+    return ''.join(result)
