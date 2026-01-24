@@ -10,6 +10,7 @@ from .providers.stt_whisper import stt_transcribe_pcm
 from .providers.tts_edge import tts_to_pcm_stream
 from .providers.tts_piper import prepare_piper_config, tts_piper_pcm_stream
 from .providers.tts_test import tts_test_pcm_stream
+from .utils import sanitize_for_lcd
 
 app = FastAPI()
 
@@ -19,12 +20,33 @@ class AskReq(BaseModel):
     voice: str | None = None
 
 def _sanitize_subtitle(text: str) -> str:
-    subtitle = text[:480]
-    subtitle = subtitle.encode("latin-1", "replace").decode("latin-1")
-    subtitle = "".join(ch if (ch >= " " and ch != "\x7f") else " " for ch in subtitle)
-    return subtitle
+    """Sanitize subtitle for LCD display with Cyrillic transliteration"""
+    return sanitize_for_lcd(text, max_length=480, transliterate=True)
 
-def _tts_stream(answer: str, subtitle: str) -> StreamingResponse:
+def _select_voice_for_language(lang: str) -> tuple[str, str]:
+    """
+    Select appropriate voice based on detected language.
+    Returns: (voice_name, provider_type)
+    """
+    if lang and lang.startswith("ru"):
+        # Russian voice
+        if settings.tts_provider == "piper" and settings.piper_voice_ru:
+            return settings.piper_voice_ru, "piper"
+        elif settings.tts_provider == "edge" and settings.edge_voice_ru:
+            return settings.edge_voice_ru, "edge"
+    
+    # Default voice (English or configured default)
+    if settings.tts_provider == "piper":
+        return settings.piper_voice, "piper"
+    elif settings.tts_provider == "edge":
+        return settings.edge_voice, "edge"
+    
+    return "", settings.tts_provider
+
+def _tts_stream(answer: str, subtitle: str, detected_language: str = "en") -> StreamingResponse:
+def _tts_stream(answer: str, subtitle: str, detected_language: str = "en") -> StreamingResponse:
+    voice, provider = _select_voice_for_language(detected_language)
+    
     if settings.tts_provider == "test":
         pcm_iter = tts_test_pcm_stream(
             text=answer,
@@ -38,7 +60,7 @@ def _tts_stream(answer: str, subtitle: str) -> StreamingResponse:
         try:
             piper_cfg = prepare_piper_config(
                 cmd=settings.piper_cmd,
-                voice=settings.piper_voice,
+                voice=voice,
                 data_dir=settings.piper_data_dir,
                 sample_rate=settings.audio_sample_rate,
                 chunk_ms=settings.tts_chunk_ms,
@@ -107,7 +129,7 @@ async def ask_audio(request: Request):
         raise HTTPException(status_code=400, detail=f"Unsupported sample rate: {sample_rate}")
 
     try:
-        text = stt_transcribe_pcm(
+        text, detected_lang = stt_transcribe_pcm(
             pcm_bytes=pcm_bytes,
             sample_rate=sample_rate,
             model_name=settings.stt_model,
@@ -127,4 +149,4 @@ async def ask_audio(request: Request):
         raise HTTPException(status_code=502, detail=f"Ollama unavailable: {exc}") from exc
 
     subtitle = f"YOU: {text}\n{answer}"
-    return _tts_stream(answer, subtitle)
+    return _tts_stream(answer, subtitle, detected_lang)

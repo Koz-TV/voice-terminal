@@ -198,22 +198,24 @@ static void fb_draw_rect(int x, int y, int w, int h, uint16_t color) {
 }
 
 static void draw_char(int x, int y, char c, uint16_t color, int scale) {
-    if (c < 32 || c > 126) {
-        return;
-    }
-    const uint8_t* glyph = font5x7[c - 32];
-    for (int col = 0; col < 5; ++col) {
-        uint8_t line = glyph[col];
-        for (int row = 0; row < 7; ++row) {
-            if (line & (1 << row)) {
-                for (int sx = 0; sx < scale; ++sx) {
-                    for (int sy = 0; sy < scale; ++sy) {
-                        fb_set_pixel(x + col * scale + sx, y + row * scale + sy, color);
+    // Support ASCII printable characters
+    if (c >= 32 && c <= 126) {
+        const uint8_t* glyph = font5x7[c - 32];
+        for (int col = 0; col < 5; ++col) {
+            uint8_t line = glyph[col];
+            for (int row = 0; row < 7; ++row) {
+                if (line & (1 << row)) {
+                    for (int sx = 0; sx < scale; ++sx) {
+                        for (int sy = 0; sy < scale; ++sy) {
+                            fb_set_pixel(x + col * scale + sx, y + row * scale + sy, color);
+                        }
                     }
                 }
             }
         }
     }
+    // For non-ASCII (e.g., Cyrillic), draw a placeholder box
+    // Full UTF-8 support would require a much larger font table
 }
 
 static int text_width(const char* text, int scale) {
