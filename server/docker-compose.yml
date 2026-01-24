@@ -11,10 +11,13 @@ services:
       - AUDIO_SAMPLE_RATE=16000
       - TTS_CHUNK_MS=50
       - PIPER_VOICE=en_US-lessac-medium
+      - PIPER_VOICE_RU=ru_RU-dmitri-medium
       - PIPER_DATA_DIR=/voices
-      - STT_MODEL=base
+      - STT_MODEL=small
       - STT_LANGUAGE=
       - STT_DEVICE=cpu
       - STT_COMPUTE_TYPE=int8
+      - EDGE_VOICE=en-US-ChristopherNeural
+      - EDGE_VOICE_RU=ru-RU-DmitryNeural
     volumes:
       - ./voices:/voices

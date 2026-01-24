@@ -44,7 +44,6 @@ def _select_voice_for_language(lang: str) -> tuple[str, str]:
     return "", settings.tts_provider
 
 def _tts_stream(answer: str, subtitle: str, detected_language: str = "en") -> StreamingResponse:
-def _tts_stream(answer: str, subtitle: str, detected_language: str = "en") -> StreamingResponse:
     voice, provider = _select_voice_for_language(detected_language)
     
     if settings.tts_provider == "test":
