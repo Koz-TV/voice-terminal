@@ -12,7 +12,7 @@ static const char* TAG = "net_client";
 
 typedef struct {
     esp_http_client_handle_t client;
-    char subtitle[192];
+    char subtitle[512];
 } net_client_impl_t;
 
 static esp_err_t net_client_event_handler(esp_http_client_event_t* evt) {
@@ -31,12 +31,12 @@ static esp_err_t net_client_event_handler(esp_http_client_event_t* evt) {
     return ESP_OK;
 }
 
-static void build_url(const char* base, char* out, size_t out_len) {
+static void build_url_path(const char* base, const char* path, char* out, size_t out_len) {
     size_t base_len = strlen(base);
     if (base_len > 0 && base[base_len - 1] == '/') {
-        snprintf(out, out_len, "%sv1/ask", base);
+        snprintf(out, out_len, "%s%s", base, path);
     } else {
-        snprintf(out, out_len, "%s/v1/ask", base);
+        snprintf(out, out_len, "%s/%s", base, path);
     }
 }
 
@@ -70,7 +70,7 @@ net_client_stream_t net_client_ask_stream(const char* text) {
     }
 
     char url[256];
-    build_url(APP_DEFAULT_BACKEND_URL, url, sizeof(url));
+    build_url_path(APP_DEFAULT_BACKEND_URL, "v1/ask", url, sizeof(url));
 
     char escaped[512];
     json_escape(text, escaped, sizeof(escaped));
@@ -128,7 +128,102 @@ net_client_stream_t net_client_ask_stream(const char* text) {
     }
     int status = esp_http_client_get_status_code(impl->client);
     if (status != 200) {
-        ESP_LOGE(TAG, "HTTP status %d", status);
+        char err_buf[192] = {0};
+        int r = esp_http_client_read(impl->client, err_buf, sizeof(err_buf) - 1);
+        if (r > 0) {
+            err_buf[r] = '\0';
+            ESP_LOGE(TAG, "HTTP status %d: %s", status, err_buf);
+        } else {
+            ESP_LOGE(TAG, "HTTP status %d", status);
+        }
+        esp_http_client_close(impl->client);
+        esp_http_client_cleanup(impl->client);
+        free(impl);
+        return s;
+    }
+
+    if (impl->subtitle[0]) {
+        ESP_LOGI(TAG, "X-Text: %.96s", impl->subtitle);
+    } else {
+        ESP_LOGW(TAG, "X-Text header missing");
+    }
+    s.ok = true;
+    s.impl = impl;
+    return s;
+}
+
+net_client_stream_t net_client_ask_audio_stream(const uint8_t* audio, size_t audio_len, int sample_rate) {
+    net_client_stream_t s = {.ok = false, .impl = NULL};
+    if (!audio || audio_len == 0) {
+        return s;
+    }
+
+    char url[256];
+    build_url_path(APP_DEFAULT_BACKEND_URL, "v1/ask_audio", url, sizeof(url));
+
+    net_client_impl_t* impl = calloc(1, sizeof(*impl));
+    if (!impl) {
+        return s;
+    }
+
+    esp_http_client_config_t cfg = {
+        .url = url,
+        .timeout_ms = APP_HTTP_TIMEOUT_MS,
+        .buffer_size = APP_NET_RX_CHUNK,
+        .buffer_size_tx = 1024,
+        .transport_type = HTTP_TRANSPORT_OVER_TCP,
+        .event_handler = net_client_event_handler,
+        .user_data = impl,
+    };
+    impl->client = esp_http_client_init(&cfg);
+    if (!impl->client) {
+        free(impl);
+        return s;
+    }
+
+    esp_http_client_set_method(impl->client, HTTP_METHOD_POST);
+    esp_http_client_set_header(impl->client, "Content-Type", "audio/pcm");
+    char sr_header[16];
+    snprintf(sr_header, sizeof(sr_header), "%d", sample_rate);
+    esp_http_client_set_header(impl->client, "X-Sample-Rate", sr_header);
+
+    if (esp_http_client_open(impl->client, audio_len) != ESP_OK) {
+        ESP_LOGE(TAG, "HTTP open failed");
+        esp_http_client_cleanup(impl->client);
+        free(impl);
+        return s;
+    }
+    size_t sent = 0;
+    while (sent < audio_len) {
+        int to_write = (audio_len - sent) > 1024 ? 1024 : (int)(audio_len - sent);
+        int written = esp_http_client_write(impl->client, (const char*)(audio + sent), to_write);
+        if (written <= 0) {
+            ESP_LOGE(TAG, "HTTP write failed");
+            esp_http_client_close(impl->client);
+            esp_http_client_cleanup(impl->client);
+            free(impl);
+            return s;
+        }
+        sent += (size_t)written;
+    }
+
+    if (esp_http_client_fetch_headers(impl->client) < 0) {
+        ESP_LOGE(TAG, "HTTP fetch headers failed");
+        esp_http_client_close(impl->client);
+        esp_http_client_cleanup(impl->client);
+        free(impl);
+        return s;
+    }
+    int status = esp_http_client_get_status_code(impl->client);
+    if (status != 200) {
+        char err_buf[192] = {0};
+        int r = esp_http_client_read(impl->client, err_buf, sizeof(err_buf) - 1);
+        if (r > 0) {
+            err_buf[r] = '\0';
+            ESP_LOGE(TAG, "HTTP status %d: %s", status, err_buf);
+        } else {
+            ESP_LOGE(TAG, "HTTP status %d", status);
+        }
         esp_http_client_close(impl->client);
         esp_http_client_cleanup(impl->client);
         free(impl);

@@ -15,5 +15,9 @@ class Settings(BaseModel):
     piper_cmd: str = os.getenv("PIPER_CMD", "python3 -m piper")
     piper_voice: str = os.getenv("PIPER_VOICE", os.getenv("PIPER_MODEL", ""))
     piper_data_dir: str = os.getenv("PIPER_DATA_DIR", "")
+    stt_model: str = os.getenv("STT_MODEL", "base")
+    stt_language: str = os.getenv("STT_LANGUAGE", "")
+    stt_device: str = os.getenv("STT_DEVICE", "cpu")
+    stt_compute_type: str = os.getenv("STT_COMPUTE_TYPE", "int8")
 
 settings = Settings()

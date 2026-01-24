@@ -2,6 +2,7 @@
 
 Provides:
 - `POST /v1/ask`: text -> LLM -> TTS -> **stream PCM16 mono 16kHz**
+- `POST /v1/ask_audio`: audio -> STT -> LLM -> TTS -> **stream PCM16 mono 16kHz**
 - `GET /health`
 
 This is the self-hostable backend for the Voice Terminal firmware.
@@ -22,6 +23,14 @@ For a deterministic sine test tone:
 ```sh
 TTS_PROVIDER=test docker compose up --build
 ```
+For audio input (PCM16LE mono 16kHz):
+```sh
+curl -X POST http://localhost:8080/v1/ask_audio \
+  -H 'Content-Type: audio/pcm' \
+  -H 'X-Sample-Rate: 16000' \
+  --data-binary @input.pcm \
+  --output out.pcm
+```
 
 ## Configure
 Environment variables (docker compose):
@@ -34,9 +43,16 @@ Environment variables (docker compose):
 - `PIPER_VOICE` (voice id or path to `.onnx`)
 - `PIPER_DATA_DIR` (directory containing voices)
 - `PIPER_CMD` (default `python3 -m piper`)
+- `STT_MODEL` (default `base`)
+- `STT_LANGUAGE` (default auto)
+- `STT_DEVICE` (default `cpu`)
+- `STT_COMPUTE_TYPE` (default `int8`)
 
 ### TTS providers
 Default is `TTS_PROVIDER=piper` (real speech). Use `TTS_PROVIDER=test` for a deterministic 2–3s sine wave when debugging.
+
+### STT (audio input)
+`/v1/ask_audio` uses **faster-whisper** on CPU. The first request downloads the model if missing. Configure with `STT_MODEL` (e.g. `base`, `small`) and optional `STT_LANGUAGE`.
 
 ### Piper setup (self-host speech)
 1) Download a voice model (16kHz recommended):

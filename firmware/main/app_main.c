@@ -4,12 +4,16 @@
 #include "freertos/task.h"
 #include "nvs_flash.h"
 #include "esp_log.h"
+#include "esp_timer.h"
+#include "driver/gpio.h"
 
 #include "wifi_mgr.h"
 #include "captive_portal.h"
+#include "app_config.h"
 #include "ui.h"
 #include "net_client.h"
 #include "audio_player.h"
+#include "audio_recorder.h"
 
 typedef enum {
     APP_MODE_TALK = 0,
@@ -21,6 +25,214 @@ typedef enum {
 } app_mode_t;
 
 static const char* TAG = "app";
+static bool s_start_btn_state;
+static bool s_start_btn_raw;
+static uint32_t s_start_btn_change_ms;
+static bool s_recording;
+static audio_recording_t s_recording_buf;
+static char s_chat_history[APP_CHAT_HISTORY_BYTES] = "";
+static size_t s_chat_len;
+
+static size_t record_min_bytes(void) {
+    return (size_t)((APP_PCM_SAMPLE_RATE * 2 * APP_RECORD_MIN_MS) / 1000);
+}
+
+static int32_t audio_peak_pcm16(const uint8_t* data, size_t len) {
+    int32_t peak = 0;
+    if (!data || len < 2) {
+        return peak;
+    }
+    for (size_t i = 0; i + 1 < len; i += 2) {
+        int16_t sample = (int16_t)(data[i] | (data[i + 1] << 8));
+        int32_t abs_sample = sample < 0 ? -sample : sample;
+        if (abs_sample > peak) {
+            peak = abs_sample;
+        }
+    }
+    return peak;
+}
+
+static void chat_reset(void) {
+    s_chat_len = 0;
+    s_chat_history[0] = '\0';
+}
+
+static void chat_trim(size_t extra) {
+    if (APP_CHAT_HISTORY_BYTES < 2) {
+        return;
+    }
+    size_t max_len = APP_CHAT_HISTORY_BYTES - 1;
+    if (extra > max_len) {
+        extra = max_len;
+    }
+    if (s_chat_len + extra <= max_len) {
+        return;
+    }
+    size_t drop = s_chat_len + extra - max_len;
+    if (drop >= s_chat_len) {
+        s_chat_len = 0;
+        s_chat_history[0] = '\0';
+        return;
+    }
+    memmove(s_chat_history, s_chat_history + drop, s_chat_len - drop);
+    s_chat_len -= drop;
+    s_chat_history[s_chat_len] = '\0';
+}
+
+static void sanitize_single_line(const char* in, char* out, size_t out_len) {
+    if (!out || out_len == 0) {
+        return;
+    }
+    size_t oi = 0;
+    for (size_t i = 0; in && in[i] != '\0' && oi + 1 < out_len; ++i) {
+        char c = in[i];
+        if (c == '\n' || c == '\r' || (unsigned char)c < 32) {
+            c = ' ';
+        }
+        out[oi++] = c;
+    }
+    out[oi] = '\0';
+}
+
+static void chat_append_block(const char* text) {
+    if (!text || text[0] == '\0') {
+        return;
+    }
+    size_t add_len = strlen(text);
+    if (add_len >= APP_CHAT_HISTORY_BYTES) {
+        text += (add_len - (APP_CHAT_HISTORY_BYTES - 1));
+        add_len = APP_CHAT_HISTORY_BYTES - 1;
+    }
+    size_t extra = add_len + (s_chat_len > 0 ? 1 : 0);
+    chat_trim(extra);
+    if (s_chat_len > 0 && s_chat_len + 1 < APP_CHAT_HISTORY_BYTES) {
+        s_chat_history[s_chat_len++] = '\n';
+        s_chat_history[s_chat_len] = '\0';
+    }
+    if (s_chat_len + add_len >= APP_CHAT_HISTORY_BYTES) {
+        add_len = APP_CHAT_HISTORY_BYTES - 1 - s_chat_len;
+    }
+    memcpy(s_chat_history + s_chat_len, text, add_len);
+    s_chat_len += add_len;
+    s_chat_history[s_chat_len] = '\0';
+}
+
+static void chat_append_line(const char* prefix, const char* text) {
+    char line[384] = {0};
+    char cleaned[320] = {0};
+    sanitize_single_line(text ? text : "", cleaned, sizeof(cleaned));
+    snprintf(line, sizeof(line), "%s%s", prefix ? prefix : "", cleaned);
+    chat_append_block(line);
+}
+
+static void chat_append_from_subtitle(const char* subtitle) {
+    if (!subtitle || subtitle[0] == '\0') {
+        return;
+    }
+    const char* nl = strchr(subtitle, '\n');
+    if (nl) {
+        char line1[256] = {0};
+        char line2[320] = {0};
+        size_t len1 = (size_t)(nl - subtitle);
+        if (len1 >= sizeof(line1)) {
+            len1 = sizeof(line1) - 1;
+        }
+        memcpy(line1, subtitle, len1);
+        line1[len1] = '\0';
+        strncpy(line2, nl + 1, sizeof(line2) - 1);
+        line2[sizeof(line2) - 1] = '\0';
+        if (line1[0]) {
+            chat_append_block(line1);
+        }
+        if (line2[0]) {
+            if (strncmp(line2, "YOU:", 4) == 0 || strncmp(line2, "BOT:", 4) == 0) {
+                chat_append_block(line2);
+            } else {
+                chat_append_line("BOT: ", line2);
+            }
+        }
+    } else {
+        chat_append_line("BOT: ", subtitle);
+    }
+}
+
+static bool apply_mic_offset_if_needed(uint8_t* data, size_t len) {
+    if (!data || len < 2) {
+        return false;
+    }
+    size_t samples = len / 2;
+    int64_t sum_raw = 0;
+    size_t extremes = 0;
+    for (size_t i = 0; i < samples; ++i) {
+        int16_t sample = (int16_t)(data[i * 2] | (data[i * 2 + 1] << 8));
+        sum_raw += sample;
+        if (sample == INT16_MIN || sample == INT16_MAX) {
+            extremes++;
+        }
+    }
+    int32_t mean_raw = (int32_t)(sum_raw / (int64_t)samples);
+    if (extremes > (samples / 3) || mean_raw > 20000 || mean_raw < -20000) {
+        for (size_t i = 0; i < samples; ++i) {
+            uint16_t raw = (uint16_t)(data[i * 2] | (data[i * 2 + 1] << 8));
+            int16_t sample = (int16_t)(raw ^ 0x8000);
+            data[i * 2] = (uint8_t)(sample & 0xFF);
+            data[i * 2 + 1] = (uint8_t)((sample >> 8) & 0xFF);
+        }
+        ESP_LOGI(TAG, "Mic offset-binary fix applied (mean=%ld, extremes=%u/%u)",
+                 (long)mean_raw, (unsigned)extremes, (unsigned)samples);
+        return true;
+    }
+    return false;
+}
+
+static void apply_mic_gain(uint8_t* data, size_t len, int gain) {
+    if (!data || len < 2 || gain <= 1) {
+        return;
+    }
+    for (size_t i = 0; i + 1 < len; i += 2) {
+        int16_t sample = (int16_t)(data[i] | (data[i + 1] << 8));
+        int32_t scaled = (int32_t)sample * gain;
+        if (scaled > INT16_MAX) {
+            scaled = INT16_MAX;
+        } else if (scaled < INT16_MIN) {
+            scaled = INT16_MIN;
+        }
+        data[i] = (uint8_t)(scaled & 0xFF);
+        data[i + 1] = (uint8_t)((scaled >> 8) & 0xFF);
+    }
+}
+
+static int32_t apply_mic_agc(uint8_t* data, size_t len, int32_t target, int32_t max_gain, int32_t min_peak) {
+    if (!data || len < 2 || target <= 0 || max_gain <= 1) {
+        return 0;
+    }
+    int32_t peak = audio_peak_pcm16(data, len);
+    if (peak <= 0) {
+        return 0;
+    }
+    int32_t gain_q15 = (target << 15) / peak;
+    int32_t max_q15 = max_gain << 15;
+    if (peak < min_peak) {
+        gain_q15 = max_q15;
+    } else if (gain_q15 < (1 << 15)) {
+        gain_q15 = 1 << 15;
+    } else if (gain_q15 > max_q15) {
+        gain_q15 = max_q15;
+    }
+
+    for (size_t i = 0; i + 1 < len; i += 2) {
+        int16_t sample = (int16_t)(data[i] | (data[i + 1] << 8));
+        int32_t scaled = (sample * gain_q15) >> 15;
+        if (scaled > INT16_MAX) {
+            scaled = INT16_MAX;
+        } else if (scaled < INT16_MIN) {
+            scaled = INT16_MIN;
+        }
+        data[i] = (uint8_t)(scaled & 0xFF);
+        data[i + 1] = (uint8_t)((scaled >> 8) & 0xFF);
+    }
+    return gain_q15;
+}
 
 static void audio_init_task(void* arg) {
     (void)arg;
@@ -28,6 +240,39 @@ static void audio_init_task(void* arg) {
     audio_player_init();
     ESP_LOGI(TAG, "Audio init done");
     vTaskDelete(NULL);
+}
+
+static void start_button_init(void) {
+    if (APP_BTN_START == GPIO_NUM_NC) {
+        return;
+    }
+    gpio_config_t conf = {
+        .pin_bit_mask = 1ULL << APP_BTN_START,
+        .mode = GPIO_MODE_INPUT,
+        .pull_up_en = (APP_BTN_START_ACTIVE_LEVEL == 0),
+        .pull_down_en = (APP_BTN_START_ACTIVE_LEVEL != 0),
+        .intr_type = GPIO_INTR_DISABLE,
+    };
+    gpio_config(&conf);
+    s_start_btn_state = false;
+    s_start_btn_raw = false;
+    s_start_btn_change_ms = 0;
+}
+
+static bool start_button_pressed(void) {
+    if (APP_BTN_START == GPIO_NUM_NC) {
+        return false;
+    }
+    bool raw = gpio_get_level(APP_BTN_START) == APP_BTN_START_ACTIVE_LEVEL;
+    uint32_t now_ms = (uint32_t)(esp_timer_get_time() / 1000);
+    if (raw != s_start_btn_raw) {
+        s_start_btn_raw = raw;
+        s_start_btn_change_ms = now_ms;
+    }
+    if (now_ms - s_start_btn_change_ms > 30) {
+        s_start_btn_state = s_start_btn_raw;
+    }
+    return s_start_btn_state;
 }
 
 static void build_list_body(const char* const* items, size_t count, size_t selected, char* out, size_t out_len) {
@@ -104,14 +349,15 @@ void app_main(void) {
 
     ESP_LOGI(TAG, "UI init start");
     ui_init();
+    chat_reset();
     ui_set_state(UI_STATE_READY);
     ui_set_status("READY");
-    ui_set_subtitle("");
+    ui_set_subtitle(s_chat_history);
     ui_set_input("");
     ui_flush();
     ESP_LOGI(TAG, "UI init done");
 
-    if (xTaskCreate(audio_init_task, "audio_init", 4096, NULL, 4, NULL) != pdPASS) {
+    if (xTaskCreate(audio_init_task, "audio_init", 8192, NULL, 2, NULL) != pdPASS) {
         ESP_LOGW(TAG, "Audio init task create failed");
     } else {
         ESP_LOGI(TAG, "Audio init task started");
@@ -120,6 +366,7 @@ void app_main(void) {
     ESP_LOGI(TAG, "Wi-Fi init start");
     wifi_mgr_init();
     ESP_LOGI(TAG, "Wi-Fi init done");
+    start_button_init();
 
     bool connected = false;
 
@@ -147,7 +394,7 @@ void app_main(void) {
         ESP_LOGI(TAG, "Wi-Fi connected");
         ui_set_state(UI_STATE_READY);
         ui_set_status("READY");
-        ui_set_subtitle("");
+        ui_set_subtitle(s_chat_history);
         ui_flush();
     }
 
@@ -165,7 +412,93 @@ void app_main(void) {
     const char* settings_items[] = {"Wi-Fi (Scan & connect)", "LCD Test", "Back"};
 
     while (1) {
-        ui_set_nav_enabled(mode == APP_MODE_MENU || mode == APP_MODE_SETTINGS || mode == APP_MODE_WIFI_SCAN);
+        bool allow_scroll = (mode == APP_MODE_TALK && !s_recording && prompt[0] == '\0');
+        ui_set_nav_enabled(mode == APP_MODE_MENU || mode == APP_MODE_SETTINGS || mode == APP_MODE_WIFI_SCAN || allow_scroll);
+        bool start_pressed = start_button_pressed();
+        if (mode == APP_MODE_TALK && connected) {
+            if (start_pressed && !s_recording) {
+                audio_player_set_active(false);
+                audio_player_deinit();
+                if (audio_recorder_start(&s_recording_buf)) {
+                    s_recording = true;
+                    ui_set_state(UI_STATE_LISTENING);
+                    ui_set_status("LISTENING");
+                    ui_set_input("");
+                } else {
+                    ui_set_state(UI_STATE_READY);
+                    ui_set_status("REC ERR");
+                    ui_set_subtitle("Record buffer alloc failed");
+                }
+            } else if (!start_pressed && s_recording) {
+                audio_recorder_stop(&s_recording_buf);
+                s_recording = false;
+                audio_recorder_release_i2s();
+                audio_player_init();
+                audio_player_refresh_codec();
+                apply_mic_offset_if_needed(s_recording_buf.data, s_recording_buf.len);
+                int32_t peak = audio_peak_pcm16(s_recording_buf.data, s_recording_buf.len);
+                ESP_LOGI(TAG, "Mic capture %u bytes, peak=%ld", (unsigned)s_recording_buf.len, (long)peak);
+                if (s_recording_buf.len < record_min_bytes()) {
+                    audio_recorder_free(&s_recording_buf);
+                    ui_set_state(UI_STATE_READY);
+                    ui_set_status("READY");
+                } else {
+                    ui_set_state(UI_STATE_THINKING);
+                    ui_set_status("THINKING");
+                    int32_t gain_q15 = apply_mic_agc(
+                        s_recording_buf.data,
+                        s_recording_buf.len,
+                        APP_MIC_AGC_TARGET,
+                        APP_MIC_AGC_MAX_GAIN,
+                        APP_MIC_AGC_MIN_PEAK);
+                    if (gain_q15 > 0) {
+                        int32_t peak_after = audio_peak_pcm16(s_recording_buf.data, s_recording_buf.len);
+                        int32_t gain_milli = (gain_q15 * 1000) >> 15;
+                        ESP_LOGI(TAG, "Mic AGC gain=%ld.%03ldx -> peak=%ld",
+                                 (long)(gain_milli / 1000),
+                                 (long)(gain_milli % 1000),
+                                 (long)peak_after);
+                    } else {
+                        apply_mic_gain(s_recording_buf.data, s_recording_buf.len, APP_MIC_GAIN);
+                    }
+                    net_client_stream_t stream = net_client_ask_audio_stream(
+                        s_recording_buf.data, s_recording_buf.len, APP_PCM_SAMPLE_RATE);
+                    audio_recorder_free(&s_recording_buf);
+                    if (!stream.ok) {
+                        chat_append_line("SYS: ", "Server error (voice)");
+                        ui_set_state(UI_STATE_READY);
+                        ui_set_status("SERVER ERR");
+                        ui_set_subtitle(s_chat_history);
+                        ui_set_input("");
+                        ui_flush();
+                        vTaskDelay(pdMS_TO_TICKS(1200));
+                    } else {
+                        char subtitle[512] = {0};
+                        if (net_client_get_subtitle(&stream, subtitle, sizeof(subtitle))) {
+                            chat_append_from_subtitle(subtitle);
+                            ui_set_subtitle(s_chat_history);
+                            ui_subtitle_scroll_to_bottom();
+                        } else {
+                            chat_append_line("SYS: ", "No subtitle");
+                            ui_set_subtitle(s_chat_history);
+                        }
+                        ui_set_state(UI_STATE_SPEAKING);
+                        ui_set_status("SPEAKING");
+                        audio_player_play_stream(&stream);
+                    }
+                    net_client_close(&stream);
+                    ui_set_state(UI_STATE_READY);
+                    ui_set_status("READY");
+                    ui_set_subtitle(s_chat_history);
+                }
+            }
+        }
+
+        if (s_recording) {
+            ui_flush();
+            vTaskDelay(pdMS_TO_TICKS(10));
+            continue;
+        }
         if (!connected && captive_portal_has_credentials() && !captive_portal_is_running()) {
             captive_portal_clear_credentials();
             ui_set_state(UI_STATE_READY);
@@ -175,7 +508,7 @@ void app_main(void) {
             if (connected) {
                 ui_set_state(UI_STATE_READY);
                 ui_set_status("READY");
-                ui_set_subtitle("");
+                ui_set_subtitle(s_chat_history);
                 ui_flush();
             } else {
                 show_portal_info();
@@ -186,6 +519,22 @@ void app_main(void) {
         ui_event_t ev;
         if (ui_poll_event(&ev)) {
             if (mode == APP_MODE_TALK) {
+                if (allow_scroll &&
+                    (ev.type == UI_EVENT_UP || ev.type == UI_EVENT_DOWN ||
+                     ev.type == UI_EVENT_LEFT || ev.type == UI_EVENT_RIGHT)) {
+                    int delta = 0;
+                    if (ev.type == UI_EVENT_UP) {
+                        delta = -1;
+                    } else if (ev.type == UI_EVENT_DOWN) {
+                        delta = 1;
+                    } else if (ev.type == UI_EVENT_LEFT) {
+                        delta = -4;
+                    } else if (ev.type == UI_EVENT_RIGHT) {
+                        delta = 4;
+                    }
+                    ui_scroll_subtitle(delta);
+                    continue;
+                }
                 if (ev.type == UI_EVENT_TAB) {
                     mode = APP_MODE_MENU;
                     menu_index = 0;
@@ -211,23 +560,29 @@ void app_main(void) {
                             ui_flush();
                             break;
                         }
-                        ui_set_subtitle("");
+                        chat_append_line("YOU: ", prompt);
+                        ui_set_subtitle(s_chat_history);
+                        ui_subtitle_scroll_to_bottom();
                         ui_set_state(UI_STATE_THINKING);
                         ui_set_status("THINKING");
                         net_client_stream_t stream = net_client_ask_stream(prompt);
                         if (!stream.ok) {
+                            chat_append_line("SYS: ", "Server error (text)");
                             ui_set_state(UI_STATE_READY);
                             ui_set_status("SERVER ERR");
-                            ui_set_subtitle("Check backend / Wi-Fi");
+                            ui_set_subtitle(s_chat_history);
                             ui_set_input("");
                             ui_flush();
                             vTaskDelay(pdMS_TO_TICKS(1200));
                         } else {
-                            char subtitle[192] = {0};
+                            char subtitle[512] = {0};
                             if (net_client_get_subtitle(&stream, subtitle, sizeof(subtitle))) {
-                                ui_set_subtitle(subtitle);
+                                chat_append_line("BOT: ", subtitle);
+                                ui_set_subtitle(s_chat_history);
+                                ui_subtitle_scroll_to_bottom();
                             } else {
-                                ui_set_subtitle("(no subtitle)");
+                                chat_append_line("SYS: ", "No subtitle");
+                                ui_set_subtitle(s_chat_history);
                             }
                             ui_set_state(UI_STATE_SPEAKING);
                             ui_set_status("SPEAKING");
@@ -236,6 +591,7 @@ void app_main(void) {
                         net_client_close(&stream);
                         ui_set_state(UI_STATE_READY);
                         ui_set_status("READY");
+                        ui_set_subtitle(s_chat_history);
                         prompt[0] = '\0';
                         ui_set_input(prompt);
                     }
@@ -251,14 +607,16 @@ void app_main(void) {
                     mode = APP_MODE_TALK;
                     ui_set_state(UI_STATE_READY);
                     ui_set_status("READY");
-                    ui_set_subtitle("");
+                    ui_set_subtitle(s_chat_history);
+                    ui_subtitle_scroll_to_bottom();
                     ui_set_input(prompt);
                 } else if (ev.type == UI_EVENT_ENTER) {
                     if (menu_index == 0) {
                         mode = APP_MODE_TALK;
                         ui_set_state(UI_STATE_READY);
                         ui_set_status("READY");
-                        ui_set_subtitle("");
+                        ui_set_subtitle(s_chat_history);
+                        ui_subtitle_scroll_to_bottom();
                         ui_set_input(prompt);
                     } else {
                         mode = APP_MODE_SETTINGS;
@@ -328,7 +686,8 @@ void app_main(void) {
                                 wifi_mgr_save_credentials(selected_ssid, "");
                                 ui_set_state(UI_STATE_READY);
                                 ui_set_status("READY");
-                                ui_set_subtitle("");
+                                ui_set_subtitle(s_chat_history);
+                                ui_subtitle_scroll_to_bottom();
                                 connected = true;
                                 mode = APP_MODE_TALK;
                             } else {
@@ -372,7 +731,8 @@ void app_main(void) {
                         wifi_mgr_save_credentials(selected_ssid, pass);
                         ui_set_state(UI_STATE_READY);
                         ui_set_status("READY");
-                        ui_set_subtitle("");
+                        ui_set_subtitle(s_chat_history);
+                        ui_subtitle_scroll_to_bottom();
                         connected = true;
                         mode = APP_MODE_TALK;
                     } else {

@@ -32,6 +32,8 @@ void ui_set_status(const char* status);
 void ui_set_state(ui_state_t state);
 void ui_set_subtitle(const char* subtitle);
 void ui_append_subtitle(const char* text);
+void ui_scroll_subtitle(int delta_lines);
+void ui_subtitle_scroll_to_bottom(void);
 
 void ui_set_input(const char* input);
 void ui_set_audio_level(uint8_t level);

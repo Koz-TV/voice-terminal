@@ -16,6 +16,24 @@
 #define APP_NET_RX_CHUNK 2048
 #define APP_HTTP_TIMEOUT_MS 60000
 
+// Push-to-talk recording
+#define APP_RECORD_MIN_MS 300
+#define APP_RECORD_MAX_MS 12000
+#define APP_RECORD_CHUNK_BYTES 1024
+#define APP_MIC_GAIN 1
+#define APP_MIC_AGC_TARGET 12000
+#define APP_MIC_AGC_MAX_GAIN 16
+#define APP_MIC_AGC_MIN_PEAK 200
+#define APP_CHAT_HISTORY_BYTES 4096
+
+// ES8311 ADC tuning (Cardputer Adv)
+#define APP_ES8311_ADC_PGA 0x10
+#define APP_ES8311_ADC_VOLUME 0xBF
+
+// Buttons (Cardputer Adv BtnGO/START is typically GPIO0; verify on hardware)
+#define APP_BTN_START GPIO_NUM_0
+#define APP_BTN_START_ACTIVE_LEVEL 0
+
 // Reference target: M5Stack Cardputer Adv (ESP32-S3 + ES8311)
 // Pin map derived from M5Unified/M5GFX official examples.
 #define APP_I2C_PORT I2C_NUM_0
@@ -25,10 +43,17 @@
 
 #define APP_ES8311_I2C_ADDR 0x18
 
-#define APP_I2S_PORT I2S_NUM_1
-#define APP_I2S_BCK GPIO_NUM_41
-#define APP_I2S_WS GPIO_NUM_43
-#define APP_I2S_DOUT GPIO_NUM_42
+// Speaker (ES8311) I2S
+#define APP_I2S_TX_PORT I2S_NUM_1
+#define APP_I2S_TX_BCK GPIO_NUM_41
+#define APP_I2S_TX_WS GPIO_NUM_43
+#define APP_I2S_TX_DOUT GPIO_NUM_42
+
+// Mic (ES8311 ADC) I2S RX (Cardputer Adv)
+#define APP_I2S_MIC_PORT I2S_NUM_0
+#define APP_I2S_MIC_BCK GPIO_NUM_41
+#define APP_I2S_MIC_WS GPIO_NUM_43
+#define APP_I2S_MIC_DIN GPIO_NUM_46
 
 #define APP_KB_I2C_ADDR 0x34
 #define APP_KB_INT_PIN GPIO_NUM_11
