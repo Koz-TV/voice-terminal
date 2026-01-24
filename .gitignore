@@ -5,6 +5,9 @@ sdkconfig.old
 *.bin
 *.elf
 *.map
+managed_components/
+*.bak
+*.bak2
 
 # Python
 __pycache__/

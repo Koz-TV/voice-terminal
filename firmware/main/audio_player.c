@@ -43,7 +43,7 @@ static void es8311_apply_sequence(void) {
         2, 0x0D, 0x01,
         2, 0x12, 0x00,
         2, 0x13, 0x10,
-        2, 0x32, 0xBF,
+        2, 0x32, 0x98,  // 50% volume
         2, 0x37, 0x08,
         0
     };
@@ -67,7 +67,7 @@ static void audio_beep_test(void) {
     const int total_samples = (sample_rate * duration_ms) / 1000;
     const int period = sample_rate / freq_hz;
     const int half_period = period / 2;
-    const int16_t amp = 6000;
+    const int16_t amp = 3000;  // Reduced amplitude for softer beep
     const int frames_per_chunk = 128;
     int16_t buf[frames_per_chunk * 2];
 

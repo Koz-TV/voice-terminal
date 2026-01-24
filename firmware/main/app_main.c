@@ -15,6 +15,9 @@
 #include "audio_player.h"
 #include "audio_recorder.h"
 #include "sd_card.h"
+#include "sd_recorder.h"
+#include "sd_player.h"
+#include "file_browser.h"
 
 typedef enum {
     APP_MODE_TALK = 0,
@@ -23,6 +26,8 @@ typedef enum {
     APP_MODE_WIFI_SCAN,
     APP_MODE_WIFI_PASS,
     APP_MODE_LCD_TEST,
+    APP_MODE_RECORDER,
+    APP_MODE_PLAYER,
 } app_mode_t;
 
 static const char* TAG = "app";
@@ -306,6 +311,50 @@ static bool is_nav_down(const ui_event_t* ev) {
     return ev->type == UI_EVENT_DOWN;
 }
 
+// File browser display with pagination
+#define FILE_LIST_PAGE_SIZE 10
+
+static void render_file_list(file_browser_t* fb) {
+    if (!fb || fb->count == 0) {
+        ui_set_subtitle("Empty");
+        return;
+    }
+
+    // Calculate which page we're on
+    size_t page = fb->selected / FILE_LIST_PAGE_SIZE;
+    size_t page_start = page * FILE_LIST_PAGE_SIZE;
+    size_t page_end = page_start + FILE_LIST_PAGE_SIZE;
+    if (page_end > fb->count) page_end = fb->count;
+
+    char list[768] = {0};
+    size_t offset = 0;
+
+    for (size_t i = page_start; i < page_end && offset < sizeof(list) - 64; i++) {
+        const char* marker = (i == fb->selected) ? "> " : "  ";
+        char size_str[16];
+        if (fb->entries[i].type == FILE_TYPE_DIR) {
+            snprintf(size_str, sizeof(size_str), "<DIR>");
+        } else {
+            file_browser_format_size(fb->entries[i].size_bytes, size_str, sizeof(size_str));
+        }
+        offset += snprintf(list + offset, sizeof(list) - offset, "%s%s (%s)\n",
+                          marker, fb->entries[i].name, size_str);
+    }
+
+    // Show scroll indicator if multiple pages
+    size_t total_pages = (fb->count + FILE_LIST_PAGE_SIZE - 1) / FILE_LIST_PAGE_SIZE;
+    if (total_pages > 1) {
+        // Simple bar indicator: [===|----] style
+        char bar[16] = {0};
+        for (size_t i = 0; i < total_pages && i < 10; i++) {
+            bar[i] = (i == page) ? '#' : '-';
+        }
+        snprintf(list + offset, sizeof(list) - offset, "[%s]", bar);
+    }
+
+    ui_set_subtitle(list);
+}
+
 static void show_portal_info(void) {
     char ap_ssid[32] = {0};
     char body[192] = {0};
@@ -425,12 +474,13 @@ void app_main(void) {
     size_t settings_index = 0;
     size_t wifi_index = 0;
 
-    const char* menu_items[] = {"Talk", "Settings"};
+    const char* menu_items[] = {"Talk", "Recorder", "Player", "Settings"};
     const char* settings_items[] = {"Wi-Fi (Scan & connect)", "LCD Test", "Back"};
+    static file_browser_t file_browser;
 
     while (1) {
         bool allow_scroll = (mode == APP_MODE_TALK && !s_recording && prompt[0] == '\0');
-        ui_set_nav_enabled(mode == APP_MODE_MENU || mode == APP_MODE_SETTINGS || mode == APP_MODE_WIFI_SCAN || allow_scroll);
+        ui_set_nav_enabled(mode == APP_MODE_MENU || mode == APP_MODE_SETTINGS || mode == APP_MODE_WIFI_SCAN || mode == APP_MODE_PLAYER || allow_scroll);
         bool start_pressed = start_button_pressed();
         
         // Update recording timer
@@ -574,7 +624,7 @@ void app_main(void) {
                 if (ev.type == UI_EVENT_TAB) {
                     mode = APP_MODE_MENU;
                     menu_index = 0;
-                    render_menu("MENU", menu_items, 2, menu_index, "Arrows (; , . /) + Enter, Backspace");
+                    render_menu("MENU", menu_items, 4, menu_index, "Arrows (; , . /) + Enter, Backspace");
                 } else if (ev.type == UI_EVENT_CHAR) {
                     size_t len = strlen(prompt);
                     if (len + 1 < sizeof(prompt)) {
@@ -635,10 +685,10 @@ void app_main(void) {
             } else if (mode == APP_MODE_MENU) {
                 if (is_nav_up(&ev) && menu_index > 0) {
                     menu_index--;
-                    render_menu("MENU", menu_items, 2, menu_index, "Arrows (; , . /) + Enter, Backspace");
-                } else if (is_nav_down(&ev) && menu_index + 1 < 2) {
+                    render_menu("MENU", menu_items, 4, menu_index, "Arrows (; , . /) + Enter, Backspace");
+                } else if (is_nav_down(&ev) && menu_index + 1 < 4) {
                     menu_index++;
-                    render_menu("MENU", menu_items, 2, menu_index, "Arrows (; , . /) + Enter, Backspace");
+                    render_menu("MENU", menu_items, 4, menu_index, "Arrows (; , . /) + Enter, Backspace");
                 } else if (ev.type == UI_EVENT_BACKSPACE) {
                     mode = APP_MODE_TALK;
                     ui_set_state(UI_STATE_READY);
@@ -648,16 +698,188 @@ void app_main(void) {
                     ui_set_input(prompt);
                 } else if (ev.type == UI_EVENT_ENTER) {
                     if (menu_index == 0) {
+                        // Talk
                         mode = APP_MODE_TALK;
                         ui_set_state(UI_STATE_READY);
                         ui_set_status("READY");
                         ui_set_subtitle(s_chat_history);
                         ui_subtitle_scroll_to_bottom();
                         ui_set_input(prompt);
+                    } else if (menu_index == 1) {
+                        // Recorder
+                        if (!sd_card_is_mounted()) {
+                            ui_set_status("RECORDER");
+                            ui_set_subtitle("No SD card inserted");
+                            ui_set_input("Press Backspace to go back");
+                        } else if (!sd_recorder_init()) {
+                            ui_set_status("RECORDER");
+                            ui_set_subtitle("Failed to init recorder\nCheck SD card");
+                            ui_set_input("Press Backspace to go back");
+                        } else {
+                            mode = APP_MODE_RECORDER;
+                            ui_set_status("RECORDER");
+                            ui_set_subtitle("Press Enter to start recording\nMax 2 minutes");
+                            ui_set_input("Enter=Record, Backspace=Exit");
+                        }
+                    } else if (menu_index == 2) {
+                        // Player
+                        if (!sd_card_is_mounted()) {
+                            ui_set_status("PLAYER");
+                            ui_set_subtitle("No SD card inserted");
+                            ui_set_input("Press Backspace to go back");
+                        } else {
+                            sd_player_init();
+                            if (file_browser_init(&file_browser, "/sdcard")) {
+                                mode = APP_MODE_PLAYER;
+                                if (file_browser_is_empty(&file_browser)) {
+                                    ui_set_status("PLAYER");
+                                    ui_set_subtitle("No audio files found");
+                                    ui_set_input("Backspace=Exit");
+                                } else {
+                                    ui_set_status("PLAYER");
+                                    render_file_list(&file_browser);
+                                    ui_set_input("; .=Navigate, Enter=Open, Bksp=Exit");
+                                }
+                            } else {
+                                ui_set_status("PLAYER");
+                                ui_set_subtitle("Failed to read recordings");
+                                ui_set_input("Backspace=Exit");
+                            }
+                        }
                     } else {
+                        // Settings
                         mode = APP_MODE_SETTINGS;
                         settings_index = 0;
                         render_menu("SETTINGS", settings_items, 3, settings_index, "Arrows (; , . /) + Enter, Backspace");
+                    }
+                }
+            } else if (mode == APP_MODE_RECORDER) {
+                // Recorder mode handler
+                if (ev.type == UI_EVENT_BACKSPACE) {
+                    if (sd_recorder_is_recording()) {
+                        sd_recorder_stop();
+                    }
+                    mode = APP_MODE_MENU;
+                    render_menu("MENU", menu_items, 4, menu_index, "Arrows (; , . /) + Enter, Backspace");
+                } else if (ev.type == UI_EVENT_ENTER) {
+                    if (sd_recorder_is_recording()) {
+                        // Stop recording
+                        sd_recorder_stop();
+                        sd_rec_status_t status;
+                        sd_recorder_get_status(&status);
+                        char msg[256];
+                        snprintf(msg, sizeof(msg), "Saved: %s\nDuration: %lu.%01lu s\n\nPress Enter to record again",
+                                 status.filename,
+                                 (unsigned long)(status.duration_ms / 1000),
+                                 (unsigned long)((status.duration_ms % 1000) / 100));
+                        ui_set_status("SAVED");
+                        ui_set_subtitle(msg);
+                        ui_set_input("Enter=New, Backspace=Exit");
+                    } else {
+                        // Start recording
+                        if (sd_recorder_start()) {
+                            ui_set_status("REC");
+                            ui_set_subtitle("Recording...\n\nPress Enter to stop");
+                            ui_set_input("Enter=Stop");
+                        } else {
+                            sd_rec_status_t status;
+                            sd_recorder_get_status(&status);
+                            ui_set_status("ERROR");
+                            ui_set_subtitle(status.error_msg);
+                            ui_set_input("Backspace=Exit");
+                        }
+                    }
+                }
+                // Update recording time display
+                if (sd_recorder_is_recording()) {
+                    uint32_t dur_ms = sd_recorder_get_duration_ms();
+                    uint32_t remaining = (120000 - dur_ms) / 1000;
+                    char msg[128];
+                    snprintf(msg, sizeof(msg), "REC %lu:%02lu",
+                             (unsigned long)(dur_ms / 60000),
+                             (unsigned long)((dur_ms / 1000) % 60));
+                    ui_set_status(msg);
+                    if (remaining <= 10) {
+                        char warn[128];
+                        snprintf(warn, sizeof(warn), "Recording...\n\n%lu seconds remaining", (unsigned long)remaining);
+                        ui_set_subtitle(warn);
+                    }
+                }
+            } else if (mode == APP_MODE_PLAYER) {
+                // Player mode handler
+                if (ev.type == UI_EVENT_BACKSPACE) {
+                    if (sd_player_is_playing() || sd_player_is_paused()) {
+                        sd_player_stop();
+                        ui_set_status("PLAYER");
+                        render_file_list(&file_browser);
+                        ui_set_input("; .=Navigate, Enter=Open, Bksp=Back");
+                    } else if (strcmp(file_browser.current_path, "/sdcard") != 0) {
+                        // Go to parent directory
+                        char* last_slash = strrchr(file_browser.current_path, '/');
+                        if (last_slash && last_slash != file_browser.current_path) {
+                            *last_slash = '\0';
+                        } else {
+                            strcpy(file_browser.current_path, "/sdcard");
+                        }
+                        file_browser_scan(&file_browser, file_browser.current_path);
+                        render_file_list(&file_browser);
+                    } else {
+                        mode = APP_MODE_MENU;
+                        render_menu("MENU", menu_items, 4, menu_index, "; .=Navigate, Enter, Backspace");
+                    }
+                } else if (is_nav_up(&ev) && !sd_player_is_playing()) {
+                    file_browser_select_prev(&file_browser);
+                    render_file_list(&file_browser);
+                } else if (is_nav_down(&ev) && !sd_player_is_playing()) {
+                    file_browser_select_next(&file_browser);
+                    render_file_list(&file_browser);
+                } else if (ev.type == UI_EVENT_ENTER) {
+                    if (sd_player_is_playing()) {
+                        // Pause
+                        sd_player_pause();
+                    } else if (sd_player_is_paused()) {
+                        // Resume
+                        sd_player_resume();
+                    } else {
+                        file_entry_t* entry = file_browser_get_selected(&file_browser);
+                        if (entry && entry->type == FILE_TYPE_DIR) {
+                            // Navigate into directory
+                            char newpath[192];
+                            snprintf(newpath, sizeof(newpath), "%s/%s",
+                                     file_browser.current_path, entry->name);
+                            file_browser_scan(&file_browser, newpath);
+                            render_file_list(&file_browser);
+                        } else {
+                            // Start playback
+                            char filepath[192];
+                            if (file_browser_get_selected_path(&file_browser, filepath, sizeof(filepath))) {
+                                if (sd_player_play(filepath)) {
+                                    char msg[128];
+                                    snprintf(msg, sizeof(msg), "Playing: %s", entry ? entry->name : "?");
+                                    ui_set_subtitle(msg);
+                                    ui_set_input("Enter=Pause, -/+=Vol, Bksp=Stop");
+                                } else {
+                                    sd_play_status_t status;
+                                    sd_player_get_status(&status);
+                                    char msg[128];
+                                    snprintf(msg, sizeof(msg), "Error: %s", status.error_msg);
+                                    ui_set_subtitle(msg);
+                                }
+                            }
+                        }
+                    }
+                } else if (ev.type == UI_EVENT_CHAR && (sd_player_is_playing() || sd_player_is_paused())) {
+                    // Volume control: _ = down, = = up
+                    if (ev.ch == '_' || ev.ch == '-') {
+                        sd_player_volume_down();
+                        char msg[64];
+                        snprintf(msg, sizeof(msg), "Volume: %d%%", sd_player_get_volume());
+                        ui_set_input(msg);
+                    } else if (ev.ch == '=' || ev.ch == '+') {
+                        sd_player_volume_up();
+                        char msg[64];
+                        snprintf(msg, sizeof(msg), "Volume: %d%%", sd_player_get_volume());
+                        ui_set_input(msg);
                     }
                 }
             } else if (mode == APP_MODE_SETTINGS) {
@@ -669,7 +891,7 @@ void app_main(void) {
                     render_menu("SETTINGS", settings_items, 3, settings_index, "Arrows (; , . /) + Enter, Backspace");
                 } else if (ev.type == UI_EVENT_BACKSPACE) {
                     mode = APP_MODE_MENU;
-                    render_menu("MENU", menu_items, 2, menu_index, "Arrows (; , . /) + Enter, Backspace");
+                    render_menu("MENU", menu_items, 4, menu_index, "Arrows (; , . /) + Enter, Backspace");
                 } else if (ev.type == UI_EVENT_ENTER) {
                     if (settings_index == 0) {
                         ap_count = wifi_mgr_scan(aps, sizeof(aps) / sizeof(aps[0]));
@@ -687,7 +909,7 @@ void app_main(void) {
                         ui_set_test_pattern(true);
                     } else {
                         mode = APP_MODE_MENU;
-                        render_menu("MENU", menu_items, 2, menu_index, "Arrows (; , . /) + Enter, Backspace");
+                        render_menu("MENU", menu_items, 4, menu_index, "Arrows (; , . /) + Enter, Backspace");
                     }
                 }
             } else if (mode == APP_MODE_WIFI_SCAN) {
@@ -798,6 +1020,30 @@ void app_main(void) {
                 }
             }
         }
+
+        // Update player status display (throttled to ~2Hz to avoid flicker)
+        if (mode == APP_MODE_PLAYER && (sd_player_is_playing() || sd_player_is_paused())) {
+            static uint32_t last_status_update = 0;
+            static uint32_t last_position_sec = UINT32_MAX;
+            uint32_t now = (uint32_t)(esp_timer_get_time() / 1000);
+            sd_play_status_t status;
+            sd_player_get_status(&status);
+            uint32_t position_sec = status.position_ms / 1000;
+            // Only update when second changes (avoids flicker)
+            if (position_sec != last_position_sec || now - last_status_update >= 1000) {
+                last_status_update = now;
+                last_position_sec = position_sec;
+                char stat[32];
+                snprintf(stat, sizeof(stat), "%s %lu:%02lu/%lu:%02lu",
+                         status.state == SD_PLAY_STATE_PAUSED ? "||" : ">",
+                         (unsigned long)(status.position_ms / 60000),
+                         (unsigned long)((status.position_ms / 1000) % 60),
+                         (unsigned long)(status.duration_ms / 60000),
+                         (unsigned long)((status.duration_ms / 1000) % 60));
+                ui_set_status(stat);
+            }
+        }
+
         ui_flush();
         vTaskDelay(pdMS_TO_TICKS(10));
     }
