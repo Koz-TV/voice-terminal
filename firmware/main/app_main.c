@@ -14,6 +14,7 @@
 #include "net_client.h"
 #include "audio_player.h"
 #include "audio_recorder.h"
+#include "sd_card.h"
 
 typedef enum {
     APP_MODE_TALK = 0,
@@ -29,6 +30,7 @@ static bool s_start_btn_state;
 static bool s_start_btn_raw;
 static uint32_t s_start_btn_change_ms;
 static bool s_recording;
+static uint32_t s_recording_start_ms;
 static audio_recording_t s_recording_buf;
 static char s_chat_history[APP_CHAT_HISTORY_BYTES] = "";
 static size_t s_chat_len;
@@ -357,6 +359,21 @@ void app_main(void) {
     ui_flush();
     ESP_LOGI(TAG, "UI init done");
 
+    // Try to init SD card (optional, not critical)
+    ESP_LOGI(TAG, "Checking for SD card...");
+    if (sd_card_init() == ESP_OK) {
+        size_t free_space_mb = sd_card_get_free_space() / (1024 * 1024);
+        ESP_LOGI(TAG, "SD card available, %u MB free", (unsigned)free_space_mb);
+        char msg[64];
+        snprintf(msg, sizeof(msg), "SD: %u MB free", (unsigned)free_space_mb);
+        ui_set_subtitle(msg);
+        ui_flush();
+        vTaskDelay(pdMS_TO_TICKS(1500));
+        ui_set_subtitle(s_chat_history);
+    } else {
+        ESP_LOGW(TAG, "SD card not available (recording limited to 2 min)");
+    }
+
     if (xTaskCreate(audio_init_task, "audio_init", 8192, NULL, 2, NULL) != pdPASS) {
         ESP_LOGW(TAG, "Audio init task create failed");
     } else {
@@ -415,14 +432,33 @@ void app_main(void) {
         bool allow_scroll = (mode == APP_MODE_TALK && !s_recording && prompt[0] == '\0');
         ui_set_nav_enabled(mode == APP_MODE_MENU || mode == APP_MODE_SETTINGS || mode == APP_MODE_WIFI_SCAN || allow_scroll);
         bool start_pressed = start_button_pressed();
+        
+        // Update recording timer
+        if (s_recording) {
+            uint32_t now_ms = (uint32_t)(esp_timer_get_time() / 1000);
+            uint32_t elapsed_sec = (now_ms - s_recording_start_ms) / 1000;
+            char status[24];
+            snprintf(status, sizeof(status), "LISTENING %lus", (unsigned long)elapsed_sec);
+            ui_set_status(status);
+            
+            // Show warning if approaching 2 minutes
+            uint32_t max_sec = APP_RECORD_MAX_MS / 1000;
+            if (elapsed_sec >= max_sec - 5 && elapsed_sec < max_sec) {
+                char warn[64];
+                snprintf(warn, sizeof(warn), "Max %lus in %lus...", (unsigned long)max_sec, (unsigned long)(max_sec - elapsed_sec));
+                ui_set_subtitle(warn);
+            }
+        }
+        
         if (mode == APP_MODE_TALK && connected) {
             if (start_pressed && !s_recording) {
                 audio_player_set_active(false);
                 audio_player_deinit();
                 if (audio_recorder_start(&s_recording_buf)) {
                     s_recording = true;
+                    s_recording_start_ms = (uint32_t)(esp_timer_get_time() / 1000);
                     ui_set_state(UI_STATE_LISTENING);
-                    ui_set_status("LISTENING");
+                    ui_set_status("LISTENING 0s");
                     ui_set_input("");
                 } else {
                     ui_set_state(UI_STATE_READY);

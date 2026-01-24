@@ -8,5 +8,6 @@ idf_component_register(
     "audio_player.c"
     "audio_recorder.c"
     "captive_portal.c"
+    "sd_card.c"
   INCLUDE_DIRS "."
 )

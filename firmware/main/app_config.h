@@ -18,13 +18,20 @@
 
 // Push-to-talk recording
 #define APP_RECORD_MIN_MS 300
-#define APP_RECORD_MAX_MS 12000
+#define APP_RECORD_MAX_MS 120000  // 2 minutes max (RAM buffer)
 #define APP_RECORD_CHUNK_BYTES 1024
 #define APP_MIC_GAIN 1
 #define APP_MIC_AGC_TARGET 12000
 #define APP_MIC_AGC_MAX_GAIN 16
 #define APP_MIC_AGC_MIN_PEAK 200
 #define APP_CHAT_HISTORY_BYTES 4096
+
+// SD Card (SPI mode) - for future use
+#define APP_SD_MISO GPIO_NUM_39
+#define APP_SD_MOSI GPIO_NUM_14
+#define APP_SD_SCLK GPIO_NUM_40
+#define APP_SD_CS GPIO_NUM_12
+#define APP_SD_MOUNT_POINT "/sdcard"
 
 // ES8311 ADC tuning (Cardputer Adv)
 #define APP_ES8311_ADC_PGA 0x10

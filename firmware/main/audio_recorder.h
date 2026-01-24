@@ -9,6 +9,7 @@ typedef struct {
     size_t len;
     size_t cap;
     bool overflow;
+    uint32_t duration_ms;
 } audio_recording_t;
 
 bool audio_recorder_init(void);
