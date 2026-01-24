@@ -15,6 +15,30 @@ typedef struct {
     char subtitle[512];
 } net_client_impl_t;
 
+// URL decode helper (for X-Text header with Cyrillic)
+static char hex_to_char(char c) {
+    if (c >= '0' && c <= '9') return c - '0';
+    if (c >= 'A' && c <= 'F') return c - 'A' + 10;
+    if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+    return 0;
+}
+
+static void url_decode(const char* src, char* dest, size_t dest_len) {
+    size_t di = 0;
+    for (size_t si = 0; src[si] && di < dest_len - 1; ++si) {
+        if (src[si] == '%' && src[si+1] && src[si+2]) {
+            // Decode %XX
+            dest[di++] = (hex_to_char(src[si+1]) << 4) | hex_to_char(src[si+2]);
+            si += 2;
+        } else if (src[si] == '+') {
+            dest[di++] = ' ';
+        } else {
+            dest[di++] = src[si];
+        }
+    }
+    dest[di] = '\0';
+}
+
 static esp_err_t net_client_event_handler(esp_http_client_event_t* evt) {
     if (!evt) {
         return ESP_OK;
@@ -23,8 +47,8 @@ static esp_err_t net_client_event_handler(esp_http_client_event_t* evt) {
         if (strcasecmp(evt->header_key, "X-Text") == 0) {
             net_client_impl_t* impl = (net_client_impl_t*)evt->user_data;
             if (impl) {
-                strncpy(impl->subtitle, evt->header_value, sizeof(impl->subtitle) - 1);
-                impl->subtitle[sizeof(impl->subtitle) - 1] = '\0';
+                // URL decode the header value (supports Cyrillic)
+                url_decode(evt->header_value, impl->subtitle, sizeof(impl->subtitle));
             }
         }
     }

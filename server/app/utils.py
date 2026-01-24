@@ -52,26 +52,34 @@ def transliterate_cyrillic(text: str) -> str:
     return ''.join(result)
 
 
-def sanitize_for_lcd(text: str, max_length: int = 480, transliterate: bool = True) -> str:
+def sanitize_for_lcd(text: str, max_length: int = 480, transliterate: bool = False) -> str:
     """
     Sanitize text for LCD display.
     
     Args:
         text: Input text (may contain Cyrillic)
         max_length: Maximum length in characters
-        transliterate: If True, convert Cyrillic to Latin
+        transliterate: If True, convert Cyrillic to Latin (deprecated)
     
     Returns:
-        Sanitized ASCII text ready for LCD
+        String with byte values (latin-1) ready for transmission
     """
     # Truncate
     text = text[:max_length]
     
-    # Transliterate Cyrillic if requested
+    # Transliterate if requested (legacy mode)
     if transliterate:
         text = transliterate_cyrillic(text)
+        # Keep only printable ASCII
+        text = ''.join(ch if 32 <= ord(ch) < 127 else ' ' for ch in text)
+        return text
     
-    # Keep only printable ASCII
-    text = ''.join(ch if 32 <= ord(ch) < 127 else ' ' for ch in text)
-    
-    return text
+    # Convert to Windows-1251 bytes for Cyrillic support
+    try:
+        # Encode to Windows-1251, replacing unsupported chars
+        encoded = text.encode('windows-1251', errors='replace')
+        # Return as latin-1 string (each byte becomes a char 0-255)
+        return encoded.decode('latin-1')
+    except Exception as e:
+        # Fallback to ASCII-only if something goes wrong
+        return ''.join(ch if 32 <= ord(ch) < 127 else ' ' for ch in text)

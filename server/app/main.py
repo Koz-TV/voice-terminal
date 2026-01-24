@@ -3,6 +3,10 @@ from fastapi.responses import StreamingResponse
 from pydantic import BaseModel
 import io
 import wave
+import urllib.parse
+import logging
+
+logger = logging.getLogger(__name__)
 
 from .settings import settings
 from .providers.llm_ollama import llm_generate
@@ -20,8 +24,8 @@ class AskReq(BaseModel):
     voice: str | None = None
 
 def _sanitize_subtitle(text: str) -> str:
-    """Sanitize subtitle for LCD display with Cyrillic transliteration"""
-    return sanitize_for_lcd(text, max_length=480, transliterate=True)
+    """Sanitize subtitle for LCD display with Cyrillic support (Windows-1251)"""
+    return sanitize_for_lcd(text, max_length=480, transliterate=False)
 
 def _select_voice_for_language(lang: str) -> tuple[str, str]:
     """
@@ -75,11 +79,19 @@ def _tts_stream(answer: str, subtitle: str, detected_language: str = "en") -> St
     else:
         raise RuntimeError(f"Unknown TTS_PROVIDER: {settings.tts_provider}")
 
+    # Sanitize and encode subtitle for HTTP header
     safe_subtitle = _sanitize_subtitle(subtitle)
+    print(f"DEBUG: Subtitle (first 50): {repr(safe_subtitle[:50])}", flush=True)
+    print(f"DEBUG: Codes: {[hex(ord(c)) for c in safe_subtitle[:20]]}", flush=True)
+    
+    # safe_subtitle is already latin-1 (byte values as chars), URL-encode it
+    encoded_subtitle = urllib.parse.quote(safe_subtitle.encode('latin-1'))
+    print(f"DEBUG: Encoded (first 50): {encoded_subtitle[:50]}", flush=True)
+    
     return StreamingResponse(
         pcm_iter,
         media_type="application/octet-stream",
-        headers={"X-Text": safe_subtitle},
+        headers={"X-Text": encoded_subtitle},
     )
 
 @app.get("/health")
@@ -91,6 +103,7 @@ async def ask(req: AskReq):
     # 1) LLM text
     try:
         answer = await llm_generate(req.text)
+        print(f"DEBUG: LLM answer (first 80): {repr(answer[:80])}", flush=True)
     except Exception as exc:
         raise HTTPException(status_code=502, detail=f"Ollama unavailable: {exc}") from exc
     return _tts_stream(answer, answer)
