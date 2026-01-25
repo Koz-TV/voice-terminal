@@ -12,11 +12,11 @@
 #include "app_config.h"
 #include "ui.h"
 #include "net_client.h"
-#include "audio_player.h"
 #include "audio_recorder.h"
+#include "adf_talk.h"
+#include "adf_player.h"
+#include "adf_recorder.h"
 #include "sd_card.h"
-#include "sd_recorder.h"
-#include "sd_player.h"
 #include "file_browser.h"
 
 typedef enum {
@@ -244,7 +244,7 @@ static int32_t apply_mic_agc(uint8_t* data, size_t len, int32_t target, int32_t 
 static void audio_init_task(void* arg) {
     (void)arg;
     ESP_LOGI(TAG, "Audio init start");
-    audio_player_init();
+    adf_talk_init();
     ESP_LOGI(TAG, "Audio init done");
     vTaskDelete(NULL);
 }
@@ -502,8 +502,8 @@ void app_main(void) {
         
         if (mode == APP_MODE_TALK && connected) {
             if (start_pressed && !s_recording) {
-                audio_player_set_active(false);
-                audio_player_deinit();
+                adf_talk_set_active(false);
+                adf_talk_deinit();
                 if (audio_recorder_start(&s_recording_buf)) {
                     s_recording = true;
                     s_recording_start_ms = (uint32_t)(esp_timer_get_time() / 1000);
@@ -519,8 +519,8 @@ void app_main(void) {
                 audio_recorder_stop(&s_recording_buf);
                 s_recording = false;
                 audio_recorder_release_i2s();
-                audio_player_init();
-                audio_player_refresh_codec();
+                adf_talk_init();
+                adf_talk_refresh_codec();
                 apply_mic_offset_if_needed(s_recording_buf.data, s_recording_buf.len);
                 int32_t peak = audio_peak_pcm16(s_recording_buf.data, s_recording_buf.len);
                 ESP_LOGI(TAG, "Mic capture %u bytes, peak=%ld", (unsigned)s_recording_buf.len, (long)peak);
@@ -570,7 +570,7 @@ void app_main(void) {
                         }
                         ui_set_state(UI_STATE_SPEAKING);
                         ui_set_status("SPEAKING");
-                        audio_player_play_stream(&stream);
+                        adf_talk_play_stream(&stream);
                     }
                     net_client_close(&stream);
                     ui_set_state(UI_STATE_READY);
@@ -672,7 +672,7 @@ void app_main(void) {
                             }
                             ui_set_state(UI_STATE_SPEAKING);
                             ui_set_status("SPEAKING");
-                            audio_player_play_stream(&stream);
+                            adf_talk_play_stream(&stream);
                         }
                         net_client_close(&stream);
                         ui_set_state(UI_STATE_READY);
@@ -711,7 +711,7 @@ void app_main(void) {
                             ui_set_status("RECORDER");
                             ui_set_subtitle("No SD card inserted");
                             ui_set_input("Press Backspace to go back");
-                        } else if (!sd_recorder_init()) {
+                        } else if (!adf_recorder_init()) {
                             ui_set_status("RECORDER");
                             ui_set_subtitle("Failed to init recorder\nCheck SD card");
                             ui_set_input("Press Backspace to go back");
@@ -728,7 +728,7 @@ void app_main(void) {
                             ui_set_subtitle("No SD card inserted");
                             ui_set_input("Press Backspace to go back");
                         } else {
-                            sd_player_init();
+                            adf_player_init();
                             if (file_browser_init(&file_browser, "/sdcard")) {
                                 mode = APP_MODE_PLAYER;
                                 if (file_browser_is_empty(&file_browser)) {
@@ -756,17 +756,17 @@ void app_main(void) {
             } else if (mode == APP_MODE_RECORDER) {
                 // Recorder mode handler
                 if (ev.type == UI_EVENT_BACKSPACE) {
-                    if (sd_recorder_is_recording()) {
-                        sd_recorder_stop();
+                    if (adf_recorder_is_recording()) {
+                        adf_recorder_stop();
                     }
                     mode = APP_MODE_MENU;
                     render_menu("MENU", menu_items, 4, menu_index, "Arrows (; , . /) + Enter, Backspace");
                 } else if (ev.type == UI_EVENT_ENTER) {
-                    if (sd_recorder_is_recording()) {
+                    if (adf_recorder_is_recording()) {
                         // Stop recording
-                        sd_recorder_stop();
-                        sd_rec_status_t status;
-                        sd_recorder_get_status(&status);
+                        adf_recorder_stop();
+                        adf_rec_status_t status;
+                        adf_recorder_get_status(&status);
                         char msg[256];
                         snprintf(msg, sizeof(msg), "Saved: %s\nDuration: %lu.%01lu s\n\nPress Enter to record again",
                                  status.filename,
@@ -777,13 +777,13 @@ void app_main(void) {
                         ui_set_input("Enter=New, Backspace=Exit");
                     } else {
                         // Start recording
-                        if (sd_recorder_start()) {
+                        if (adf_recorder_start()) {
                             ui_set_status("REC");
                             ui_set_subtitle("Recording...\n\nPress Enter to stop");
                             ui_set_input("Enter=Stop");
                         } else {
-                            sd_rec_status_t status;
-                            sd_recorder_get_status(&status);
+                            adf_rec_status_t status;
+                            adf_recorder_get_status(&status);
                             ui_set_status("ERROR");
                             ui_set_subtitle(status.error_msg);
                             ui_set_input("Backspace=Exit");
@@ -791,8 +791,8 @@ void app_main(void) {
                     }
                 }
                 // Update recording time display
-                if (sd_recorder_is_recording()) {
-                    uint32_t dur_ms = sd_recorder_get_duration_ms();
+                if (adf_recorder_is_recording()) {
+                    uint32_t dur_ms = adf_recorder_get_duration_ms();
                     uint32_t remaining = (120000 - dur_ms) / 1000;
                     char msg[128];
                     snprintf(msg, sizeof(msg), "REC %lu:%02lu",
@@ -808,8 +808,8 @@ void app_main(void) {
             } else if (mode == APP_MODE_PLAYER) {
                 // Player mode handler
                 if (ev.type == UI_EVENT_BACKSPACE) {
-                    if (sd_player_is_playing() || sd_player_is_paused()) {
-                        sd_player_stop();
+                    if (adf_player_is_playing() || adf_player_is_paused()) {
+                        adf_player_stop();
                         ui_set_status("PLAYER");
                         render_file_list(&file_browser);
                         ui_set_input("; .=Navigate, Enter=Open, Bksp=Back");
@@ -827,19 +827,19 @@ void app_main(void) {
                         mode = APP_MODE_MENU;
                         render_menu("MENU", menu_items, 4, menu_index, "; .=Navigate, Enter, Backspace");
                     }
-                } else if (is_nav_up(&ev) && !sd_player_is_playing()) {
+                } else if (is_nav_up(&ev) && !adf_player_is_playing()) {
                     file_browser_select_prev(&file_browser);
                     render_file_list(&file_browser);
-                } else if (is_nav_down(&ev) && !sd_player_is_playing()) {
+                } else if (is_nav_down(&ev) && !adf_player_is_playing()) {
                     file_browser_select_next(&file_browser);
                     render_file_list(&file_browser);
                 } else if (ev.type == UI_EVENT_ENTER) {
-                    if (sd_player_is_playing()) {
+                    if (adf_player_is_playing()) {
                         // Pause
-                        sd_player_pause();
-                    } else if (sd_player_is_paused()) {
+                        adf_player_pause();
+                    } else if (adf_player_is_paused()) {
                         // Resume
-                        sd_player_resume();
+                        adf_player_resume();
                     } else {
                         file_entry_t* entry = file_browser_get_selected(&file_browser);
                         if (entry && entry->type == FILE_TYPE_DIR) {
@@ -853,14 +853,14 @@ void app_main(void) {
                             // Start playback
                             char filepath[192];
                             if (file_browser_get_selected_path(&file_browser, filepath, sizeof(filepath))) {
-                                if (sd_player_play(filepath)) {
+                                if (adf_player_play(filepath)) {
                                     char msg[128];
                                     snprintf(msg, sizeof(msg), "Playing: %s", entry ? entry->name : "?");
                                     ui_set_subtitle(msg);
                                     ui_set_input("Enter=Pause, -/+=Vol, Bksp=Stop");
                                 } else {
-                                    sd_play_status_t status;
-                                    sd_player_get_status(&status);
+                                    adf_play_status_t status;
+                                    adf_player_get_status(&status);
                                     char msg[128];
                                     snprintf(msg, sizeof(msg), "Error: %s", status.error_msg);
                                     ui_set_subtitle(msg);
@@ -868,17 +868,17 @@ void app_main(void) {
                             }
                         }
                     }
-                } else if (ev.type == UI_EVENT_CHAR && (sd_player_is_playing() || sd_player_is_paused())) {
+                } else if (ev.type == UI_EVENT_CHAR && (adf_player_is_playing() || adf_player_is_paused())) {
                     // Volume control: _ = down, = = up
                     if (ev.ch == '_' || ev.ch == '-') {
-                        sd_player_volume_down();
+                        adf_player_volume_down();
                         char msg[64];
-                        snprintf(msg, sizeof(msg), "Volume: %d%%", sd_player_get_volume());
+                        snprintf(msg, sizeof(msg), "Volume: %d%%", adf_player_get_volume());
                         ui_set_input(msg);
                     } else if (ev.ch == '=' || ev.ch == '+') {
-                        sd_player_volume_up();
+                        adf_player_volume_up();
                         char msg[64];
-                        snprintf(msg, sizeof(msg), "Volume: %d%%", sd_player_get_volume());
+                        snprintf(msg, sizeof(msg), "Volume: %d%%", adf_player_get_volume());
                         ui_set_input(msg);
                     }
                 }
@@ -1022,12 +1022,12 @@ void app_main(void) {
         }
 
         // Update player status display (throttled to ~2Hz to avoid flicker)
-        if (mode == APP_MODE_PLAYER && (sd_player_is_playing() || sd_player_is_paused())) {
+        if (mode == APP_MODE_PLAYER && (adf_player_is_playing() || adf_player_is_paused())) {
             static uint32_t last_status_update = 0;
             static uint32_t last_position_sec = UINT32_MAX;
             uint32_t now = (uint32_t)(esp_timer_get_time() / 1000);
-            sd_play_status_t status;
-            sd_player_get_status(&status);
+            adf_play_status_t status;
+            adf_player_get_status(&status);
             uint32_t position_sec = status.position_ms / 1000;
             // Only update when second changes (avoids flicker)
             if (position_sec != last_position_sec || now - last_status_update >= 1000) {
@@ -1035,7 +1035,7 @@ void app_main(void) {
                 last_position_sec = position_sec;
                 char stat[32];
                 snprintf(stat, sizeof(stat), "%s %lu:%02lu/%lu:%02lu",
-                         status.state == SD_PLAY_STATE_PAUSED ? "||" : ">",
+                         status.state == ADF_PLAY_STATE_PAUSED ? "||" : ">",
                          (unsigned long)(status.position_ms / 60000),
                          (unsigned long)((status.position_ms / 1000) % 60),
                          (unsigned long)(status.duration_ms / 60000),

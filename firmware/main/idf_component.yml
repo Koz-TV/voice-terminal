@@ -1,2 +1,4 @@
 dependencies:
-  chmorgan/esp-libhelix-mp3: "^1.0.3"
+  idf: ">=5.0"
+  espressif/esp-adf-libs: "^1.0.0"
+  espressif/esp_codec_dev: "^1.0.0"
