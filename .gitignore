@@ -8,6 +8,7 @@ sdkconfig.old
 managed_components/
 *.bak
 *.bak2
+.cache/
 
 # Python
 __pycache__/
@@ -17,6 +18,9 @@ __pycache__/
 
 # OS
 .DS_Store
+
+# Screenshots
+screenshots/
 
 # Logs
 *.log
