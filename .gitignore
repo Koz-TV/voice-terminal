@@ -1,14 +1,14 @@
 # ESP-IDF
-build/
-sdkconfig
-sdkconfig.old
+**/build/
+**/sdkconfig
+**/sdkconfig.old
 *.bin
 *.elf
 *.map
-managed_components/
+**/managed_components/
 *.bak
 *.bak2
-.cache/
+**/.cache/
 
 # Python
 __pycache__/

@@ -1,0 +1,13 @@
+{
+    "git.ignoreSubmodules": true,
+    "git.ignoredRepositories": [
+        "firmware/esp-adf",
+        "firmware/esp-adf/esp-idf"
+    ],
+    "files.exclude": {
+        "firmware/esp-adf": true
+    },
+    "search.exclude": {
+        "firmware/esp-adf": true
+    }
+}
