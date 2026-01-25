@@ -64,6 +64,10 @@ esp_err_t i2c_bus_init(void) {
     return ESP_OK;
 }
 
+i2c_master_bus_handle_t i2c_bus_get_handle(void) {
+    return s_bus;
+}
+
 esp_err_t i2c_bus_write_reg(uint8_t addr, uint8_t reg, uint8_t val) {
     uint8_t data[2] = {reg, val};
     i2c_master_dev_handle_t dev = i2c_bus_get_dev(addr);

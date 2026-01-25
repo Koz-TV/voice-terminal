@@ -299,6 +299,10 @@ static TaskHandle_t s_ui_task;
 static bool s_ui_ready;
 static char* s_line_buf = NULL;
 
+// Virtual key injection for remote control
+static ui_event_t s_injected_event = {UI_EVENT_NONE, 0};
+static bool s_has_injected = false;
+
 static bool map_nav_key(uint8_t row, uint8_t col, ui_event_t* ev) {
     if (!ev) return false;
     if (row == 2 && col == 11) {
@@ -1047,6 +1051,18 @@ bool ui_poll_event(ui_event_t* ev) {
     ev->type = UI_EVENT_NONE;
     ev->ch = 0;
 
+    // Check for injected (virtual) events first
+    if (s_has_injected) {
+        *ev = s_injected_event;
+        s_has_injected = false;
+        s_injected_event.type = UI_EVENT_NONE;
+        s_injected_event.ch = 0;
+        if (ev->type != UI_EVENT_NONE) {
+            ui_flush();
+            return true;
+        }
+    }
+
     while (tca8418_available()) {
         uint8_t event = tca8418_get_event();
         uint8_t row = 0;
@@ -1094,4 +1110,41 @@ bool ui_poll_event(ui_event_t* ev) {
     tca8418_write(0x02, 0x03);
     ui_flush();
     return ev->type != UI_EVENT_NONE;
+}
+
+const char* ui_get_status(void) {
+    return g_status;
+}
+
+const char* ui_get_subtitle(void) {
+    return g_subtitle;
+}
+
+const char* ui_get_input(void) {
+    return g_input;
+}
+
+ui_state_t ui_get_state(void) {
+    return g_state;
+}
+
+void ui_get_framebuffer(uint16_t** fb, int* width, int* height) {
+    if (fb) *fb = s_fb;
+    if (width) *width = UI_WIDTH;
+    if (height) *height = UI_HEIGHT;
+}
+
+void ui_inject_key(ui_event_type_t type, char ch) {
+    s_injected_event.type = type;
+    s_injected_event.ch = ch;
+    s_has_injected = true;
+}
+
+bool ui_poll_injected(ui_event_t* ev) {
+    if (!ev || !s_has_injected) return false;
+    *ev = s_injected_event;
+    s_has_injected = false;
+    s_injected_event.type = UI_EVENT_NONE;
+    s_injected_event.ch = 0;
+    return true;
 }

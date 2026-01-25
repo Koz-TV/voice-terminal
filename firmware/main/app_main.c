@@ -12,12 +12,14 @@
 #include "app_config.h"
 #include "ui.h"
 #include "net_client.h"
+#include "audio_board.h"
 #include "audio_recorder.h"
 #include "adf_talk.h"
 #include "adf_player.h"
 #include "adf_recorder.h"
 #include "sd_card.h"
 #include "file_browser.h"
+#include "device_ctrl.h"
 
 typedef enum {
     APP_MODE_TALK = 0,
@@ -244,7 +246,18 @@ static int32_t apply_mic_agc(uint8_t* data, size_t len, int32_t target, int32_t 
 static void audio_init_task(void* arg) {
     (void)arg;
     ESP_LOGI(TAG, "Audio init start");
+
+    // Initialize audio board first (shared I2S + codec)
+    esp_err_t ret = audio_board_init();
+    if (ret != ESP_OK) {
+        ESP_LOGE(TAG, "Audio board init failed: %s", esp_err_to_name(ret));
+        vTaskDelete(NULL);
+        return;
+    }
+
+    // Initialize talk mode
     adf_talk_init();
+
     ESP_LOGI(TAG, "Audio init done");
     vTaskDelete(NULL);
 }
@@ -400,6 +413,7 @@ void app_main(void) {
 
     ESP_LOGI(TAG, "UI init start");
     ui_init();
+    device_ctrl_init();
     chat_reset();
     ui_set_state(UI_STATE_READY);
     ui_set_status("READY");
@@ -728,6 +742,8 @@ void app_main(void) {
                             ui_set_subtitle("No SD card inserted");
                             ui_set_input("Press Backspace to go back");
                         } else {
+                            // Deinit talk mode to free I2S TX channel
+                            adf_talk_deinit();
                             adf_player_init();
                             if (file_browser_init(&file_browser, "/sdcard")) {
                                 mode = APP_MODE_PLAYER;

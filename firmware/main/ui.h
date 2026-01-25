@@ -41,3 +41,14 @@ void ui_flush(void);
 void ui_set_test_pattern(bool enable);
 void ui_set_nav_enabled(bool enabled);
 bool ui_poll_event(ui_event_t* ev);
+
+// Accessors for device control
+const char* ui_get_status(void);
+const char* ui_get_subtitle(void);
+const char* ui_get_input(void);
+ui_state_t ui_get_state(void);
+void ui_get_framebuffer(uint16_t** fb, int* width, int* height);
+
+// Inject virtual key event
+void ui_inject_key(ui_event_type_t type, char ch);
+bool ui_poll_injected(ui_event_t* ev);

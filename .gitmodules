@@ -1,0 +1,3 @@
+[submodule "firmware/esp-adf"]
+	path = firmware/esp-adf
+	url = https://github.com/espressif/esp-adf.git
