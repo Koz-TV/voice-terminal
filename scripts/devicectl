@@ -1,0 +1,277 @@
+#!/usr/bin/env python3
+"""
+Device Control Client
+
+Communicates with the voice-terminal device via USB Serial.
+Supports commands: ping, state, screenshot, btn, type
+
+Usage:
+    devicectl ping              # Check connection
+    devicectl state             # Get device state JSON
+    devicectl shot [file.png]   # Take screenshot, save as PNG
+    devicectl btn press GO      # Press button (GO/FN/OPT/UP/DOWN/LEFT/RIGHT/BACK/TAB)
+    devicectl btn down GO       # Hold button down
+    devicectl btn up GO         # Release button
+    devicectl type "hello"      # Type text
+    devicectl monitor           # Watch device output continuously
+"""
+
+import sys
+import os
+import time
+import argparse
+import glob
+import struct
+
+try:
+    import serial
+except ImportError:
+    print("Error: pyserial not installed. Run: pip install pyserial")
+    sys.exit(1)
+
+DEFAULT_PORT_PATTERNS = [
+    "/dev/cu.usbmodem*",  # macOS
+    "/dev/ttyACM*",       # Linux
+    "COM*",               # Windows
+]
+
+def find_port():
+    """Auto-detect USB serial port"""
+    for pattern in DEFAULT_PORT_PATTERNS:
+        ports = glob.glob(pattern)
+        if ports:
+            return sorted(ports)[0]
+    return None
+
+def open_serial(port=None, timeout=1.0):
+    """Open serial connection"""
+    if port is None:
+        port = find_port()
+        if port is None:
+            print("Error: No USB device found")
+            sys.exit(1)
+    return serial.Serial(port, 115200, timeout=timeout)
+
+def send_command(ser, cmd):
+    """Send command and read response line"""
+    ser.write((cmd + "\n").encode())
+    ser.flush()
+    return ser.readline().decode().strip()
+
+def rgb565_to_rgb888(data, width, height):
+    """Convert RGB565 buffer to RGB888 bytes (big-endian for ST7789)"""
+    pixels = []
+    for y in range(height):
+        for x in range(width):
+            idx = (y * width + x) * 2
+            if idx + 1 < len(data):
+                # Big-endian: high byte first (as LCD sees it)
+                pixel = (data[idx] << 8) | data[idx + 1]
+                # RGB565: RRRRRGGGGGGBBBBB
+                r = ((pixel >> 11) & 0x1F)
+                g = ((pixel >> 5) & 0x3F)
+                b = (pixel & 0x1F)
+                # Expand to 8-bit with proper scaling
+                r = (r << 3) | (r >> 2)
+                g = (g << 2) | (g >> 4)
+                b = (b << 3) | (b >> 2)
+                pixels.extend([r, g, b])
+    return bytes(pixels)
+
+def save_png(filename, width, height, rgb_data):
+    """Save RGB data as PNG (requires PIL)"""
+    try:
+        from PIL import Image
+    except ImportError:
+        print("Warning: PIL not installed. Saving raw RGB instead.")
+        with open(filename.replace('.png', '.rgb'), 'wb') as f:
+            f.write(rgb_data)
+        print(f"Saved raw RGB to {filename.replace('.png', '.rgb')}")
+        return
+
+    img = Image.frombytes('RGB', (width, height), rgb_data)
+    img.save(filename)
+    print(f"Saved {filename}")
+
+def cmd_ping(args):
+    """Ping the device"""
+    ser = open_serial(args.port)
+    response = send_command(ser, "PING")
+    if response == "PONG":
+        print("PONG - Device connected")
+        return 0
+    else:
+        print(f"Unexpected response: {response}")
+        return 1
+
+def cmd_state(args):
+    """Get device state"""
+    ser = open_serial(args.port)
+    response = send_command(ser, "STATE?")
+    if response.startswith("STATE "):
+        import json
+        state = json.loads(response[6:])
+        if args.json:
+            print(json.dumps(state, indent=2))
+        else:
+            print(f"Mode: {state.get('mode', 'unknown')}")
+            print(f"Status: {state.get('status', '')}")
+            print(f"Subtitle: {state.get('subtitle', '')[:100]}...")
+            print(f"Input: {state.get('input', '')}")
+        return 0
+    else:
+        print(f"Error: {response}")
+        return 1
+
+def cmd_screenshot(args):
+    """Take screenshot"""
+    ser = open_serial(args.port, timeout=5.0)
+
+    # Request screenshot
+    ser.write(b"SCREENSHOT?\n")
+    ser.flush()
+
+    # Read header
+    header = ser.readline().decode().strip()
+    if not header.startswith("SHOT "):
+        print(f"Error: {header}")
+        return 1
+
+    parts = header[5:].split()
+    width = int(parts[0])
+    height = int(parts[1])
+    size = int(parts[2])
+
+    print(f"Receiving {width}x{height} screenshot ({size} bytes)...")
+
+    # Read binary data
+    data = b""
+    while len(data) < size:
+        chunk = ser.read(size - len(data))
+        if not chunk:
+            break
+        data += chunk
+
+    if len(data) != size:
+        print(f"Error: Received {len(data)} bytes, expected {size}")
+        return 1
+
+    # Convert to RGB888
+    rgb_data = rgb565_to_rgb888(data, width, height)
+
+    # Save - default to screenshots folder
+    if args.output:
+        filename = args.output
+    else:
+        # Default: screenshots folder with timestamp
+        import datetime
+        script_dir = os.path.dirname(os.path.abspath(__file__))
+        shots_dir = os.path.join(os.path.dirname(script_dir), "screenshots")
+        os.makedirs(shots_dir, exist_ok=True)
+        ts = datetime.datetime.now().strftime("%Y%m%d_%H%M%S")
+        filename = os.path.join(shots_dir, f"shot_{ts}.png")
+
+    save_png(filename, width, height, rgb_data)
+    return 0
+
+def cmd_btn(args):
+    """Button control"""
+    ser = open_serial(args.port)
+
+    action = args.action.upper()
+    button = args.button.upper()
+
+    if action == "PRESS":
+        ms = args.duration or 100
+        cmd = f"BTN PRESS {button} {ms}"
+    elif action == "DOWN":
+        cmd = f"BTN DOWN {button}"
+    elif action == "UP":
+        cmd = f"BTN UP {button}"
+    else:
+        print(f"Unknown action: {action}")
+        return 1
+
+    response = send_command(ser, cmd)
+    print(response)
+    return 0 if response == "OK" else 1
+
+def cmd_type(args):
+    """Type text"""
+    ser = open_serial(args.port)
+
+    for ch in args.text:
+        response = send_command(ser, f"TYPE {ch}")
+        if response != "OK":
+            print(f"Error typing '{ch}': {response}")
+            return 1
+        time.sleep(0.05)  # Small delay between chars
+
+    print(f"Typed: {args.text}")
+    return 0
+
+def cmd_monitor(args):
+    """Monitor device output"""
+    ser = open_serial(args.port, timeout=0.1)
+    print(f"Monitoring {ser.port} (Ctrl+C to stop)")
+
+    try:
+        while True:
+            line = ser.readline()
+            if line:
+                try:
+                    text = line.decode().rstrip()
+                    if text:
+                        print(text)
+                except UnicodeDecodeError:
+                    print(f"[binary: {len(line)} bytes]")
+    except KeyboardInterrupt:
+        print("\nStopped")
+    return 0
+
+def main():
+    parser = argparse.ArgumentParser(description="Device Control Client")
+    parser.add_argument("-p", "--port", help="Serial port (auto-detect if not specified)")
+
+    subparsers = parser.add_subparsers(dest="command", help="Command")
+
+    # ping
+    ping_parser = subparsers.add_parser("ping", help="Check connection")
+    ping_parser.set_defaults(func=cmd_ping)
+
+    # state
+    state_parser = subparsers.add_parser("state", help="Get device state")
+    state_parser.add_argument("--json", action="store_true", help="Output raw JSON")
+    state_parser.set_defaults(func=cmd_state)
+
+    # shot (screenshot)
+    shot_parser = subparsers.add_parser("shot", help="Take screenshot")
+    shot_parser.add_argument("output", nargs="?", help="Output filename (default: screenshot.png)")
+    shot_parser.set_defaults(func=cmd_screenshot)
+
+    # btn
+    btn_parser = subparsers.add_parser("btn", help="Button control")
+    btn_parser.add_argument("action", choices=["press", "down", "up"], help="Action")
+    btn_parser.add_argument("button", help="Button name (GO/FN/OPT/UP/DOWN/LEFT/RIGHT/BACK/TAB)")
+    btn_parser.add_argument("-d", "--duration", type=int, help="Press duration in ms (for press action)")
+    btn_parser.set_defaults(func=cmd_btn)
+
+    # type
+    type_parser = subparsers.add_parser("type", help="Type text")
+    type_parser.add_argument("text", help="Text to type")
+    type_parser.set_defaults(func=cmd_type)
+
+    # monitor
+    mon_parser = subparsers.add_parser("monitor", help="Monitor device output")
+    mon_parser.set_defaults(func=cmd_monitor)
+
+    args = parser.parse_args()
+
+    if not args.command:
+        parser.print_help()
+        return 1
+
+    return args.func(args)
+
+if __name__ == "__main__":
+    sys.exit(main())

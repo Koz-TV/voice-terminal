@@ -1,0 +1,4 @@
+#!/bin/bash
+# Wrapper that uses ESP-IDF Python environment
+source /Users/m/Documents/Projects/esp/esp-idf/export.sh 2>/dev/null
+python /Users/m/Documents/Projects/voice-terminal/scripts/devicectl "$@"

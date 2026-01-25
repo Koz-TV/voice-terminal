@@ -19,9 +19,10 @@ echo "Port: $PORT" | tee -a "$LOG_FILE"
 echo "Log file: $LOG_FILE"
 echo "" | tee -a "$LOG_FILE"
 
-# Setup environment
+# Setup environment - clear old IDF env first
+unset IDF_PATH IDF_PYTHON_ENV_PATH IDF_TOOLS_PATH
 cd /Users/m/Documents/Projects/voice-terminal/firmware
-source /Users/m/Documents/Projects/esp/esp-idf/export.sh >/dev/null 2>&1
+. /Users/m/Documents/Projects/esp/esp-idf/export.sh 2>/dev/null
 
 # Flash + Monitor with ANSI codes stripped from log file
 echo "Flashing device..." | tee -a "$LOG_FILE"
