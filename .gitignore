@@ -1,5 +1,8 @@
 # ESP-IDF
 build/
+firmware/.cache/
+firmware/esp-adf/
+firmware/main_backup/
 sdkconfig
 sdkconfig.old
 *.bin
